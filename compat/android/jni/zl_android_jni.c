@@ -1,0 +1,556 @@
+#include "zc_clay_gles.h"
+#include "zc_android_pe_patcher.h"
+
+#include "zl_extras.h"
+#include "zl_fs.h"
+#include "zl_migrator.h"
+#include "zl_mod_installer.h"
+#include "zl_ui_state.h"
+#include "zl_validator.h"
+#include "zl_version.h"
+#include "zl_zc_installer.h"
+
+#include <android/log.h>
+#include <android/native_window_jni.h>
+#include <jni.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "ZuLauncherJNI", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "ZuLauncherJNI", __VA_ARGS__)
+
+static JavaVM         *s_jvm = NULL;
+static jclass          s_activity_cls = NULL;
+static ANativeWindow  *s_window = NULL;
+
+static ZlUiState       s_ui;
+static pthread_mutex_t s_ui_mtx = PTHREAD_MUTEX_INITIALIZER;
+static volatile bool   s_dirty = true;
+static volatile bool   s_worker_active = false;
+
+static float           s_ptr_x = 0.0f;
+static float           s_ptr_y = 0.0f;
+static bool            s_ptr_down = false;
+static bool            s_clicked_pending = false;
+static float           s_wheel_dy = 0.0f;
+
+static char            s_queued_action[2048] = {0};
+
+typedef enum {
+    WORK_NONE = 0,
+    WORK_SETUP_SEPARATE,
+    WORK_INSTALL_ZC
+} ZlAndroidWorkKind;
+
+typedef struct {
+    ZlAndroidWorkKind kind;
+    char game_root[ZL_PATH_MAX];
+    ZlZcInstallOpts zc_opts;
+} AndroidWorkerArgs;
+
+static JNIEnv *attach_jni(bool *out_attached) {
+    if (out_attached) *out_attached = false;
+    if (!s_jvm) return NULL;
+    JNIEnv *env = NULL;
+    jint rc = (*s_jvm)->GetEnv(s_jvm, (void **)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*s_jvm)->AttachCurrentThread(s_jvm, &env, NULL) == 0) {
+            if (out_attached) *out_attached = true;
+            return env;
+        }
+        return NULL;
+    }
+    return (rc == JNI_OK) ? env : NULL;
+}
+
+static void queue_java_action_locked(const char *cmd) {
+    if (!cmd || !cmd[0]) return;
+    snprintf(s_queued_action, sizeof(s_queued_action), "%s", cmd);
+}
+
+static void android_log_cb(const char *msg, void *ctx) {
+    (void)ctx;
+    if (!msg) return;
+    LOGI("%s", msg);
+    pthread_mutex_lock(&s_ui_mtx);
+    zl_ui_push_log(&s_ui, msg);
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+static void android_patcher_log_bridge(const char *msg) {
+    android_log_cb(msg, NULL);
+}
+
+static bool android_http_get(const char *url, char **out_body, size_t *out_len, void *ctx) {
+    (void)ctx;
+    if (!url || !out_body || !out_len || !s_activity_cls) return false;
+    *out_body = NULL;
+    *out_len = 0;
+
+    bool attached = false;
+    JNIEnv *env = attach_jni(&attached);
+    if (!env) return false;
+
+    jmethodID mid = (*env)->GetStaticMethodID(env, s_activity_cls, "httpGetBytes", "(Ljava/lang/String;)[B");
+    bool ok = false;
+    if (mid) {
+        jstring ju = (*env)->NewStringUTF(env, url);
+        jbyteArray jarr = (jbyteArray)(*env)->CallStaticObjectMethod(env, s_activity_cls, mid, ju);
+        (*env)->DeleteLocalRef(env, ju);
+        if (jarr) {
+            jsize n = (*env)->GetArrayLength(env, jarr);
+            if (n > 0) {
+                char *buf = (char *)malloc((size_t)n + 1u);
+                if (buf) {
+                    (*env)->GetByteArrayRegion(env, jarr, 0, n, (jbyte *)buf);
+                    buf[n] = '\0';
+                    *out_body = buf;
+                    *out_len = (size_t)n;
+                    ok = true;
+                }
+            }
+            (*env)->DeleteLocalRef(env, jarr);
+        }
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (attached) (*s_jvm)->DetachCurrentThread(s_jvm);
+    return ok;
+}
+
+static bool android_http_download(const char *url, const char *dst_path, void *ctx) {
+    (void)ctx;
+    if (!url || !dst_path || !s_activity_cls) return false;
+    bool attached = false;
+    JNIEnv *env = attach_jni(&attached);
+    if (!env) return false;
+
+    jmethodID mid = (*env)->GetStaticMethodID(env, s_activity_cls, "httpDownloadToFile",
+                                              "(Ljava/lang/String;Ljava/lang/String;)Z");
+    bool ok = false;
+    if (mid) {
+        jstring ju = (*env)->NewStringUTF(env, url);
+        jstring jd = (*env)->NewStringUTF(env, dst_path);
+        jboolean res = (*env)->CallStaticBooleanMethod(env, s_activity_cls, mid, ju, jd);
+        (*env)->DeleteLocalRef(env, ju);
+        (*env)->DeleteLocalRef(env, jd);
+        ok = (res == JNI_TRUE) && zl_file_exists(dst_path);
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (attached) (*s_jvm)->DetachCurrentThread(s_jvm);
+    return ok;
+}
+
+static bool android_run_zc_patcher(const char *pkg_or_exe_path, const char *assets_dir, const char *stage_dir,
+                                   const ZlZcInstallOpts *opts, zl_log_fn logger, void *log_ctx) {
+    (void)pkg_or_exe_path;
+    (void)logger;
+    (void)log_ctx;
+    zc_android_patch_opts_t p;
+    memset(&p, 0, sizeof(p));
+    p.target_dir = stage_dir;
+    p.assets_root_dir = assets_dir;
+    p.is_lite = opts->is_lite;
+    p.full_game_mode = opts->full_game && !opts->is_lite;
+    p.official_spheres = true;
+    p.width = (opts->target_w > 0) ? opts->target_w : 1200;
+    p.height = (opts->target_h > 0) ? opts->target_h : 675;
+    p.comp_checked = NULL;
+    p.logger = android_patcher_log_bridge;
+
+    zc_android_patch_result_t res;
+    memset(&res, 0, sizeof(res));
+    bool ok = zc_android_patch_game(&p, &res);
+    if (!ok && res.message[0]) {
+        android_log_cb(res.message, NULL);
+    }
+    return ok;
+}
+
+static void *worker_thread_main(void *arg) {
+    AndroidWorkerArgs *wa = (AndroidWorkerArgs *)arg;
+    bool ok = false;
+    if (wa->kind == WORK_SETUP_SEPARATE) {
+        ok = zl_migrate_root_to_extras(wa->game_root, "ZuCompleluxe", "Zuma Compleluxe", android_log_cb, NULL);
+    } else if (wa->kind == WORK_INSTALL_ZC) {
+        ZlZcPlatformHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.http_get = android_http_get;
+        hooks.http_download = android_http_download;
+        hooks.run_patcher = android_run_zc_patcher;
+        ok = zl_install_zucompleluxe(wa->game_root, &wa->zc_opts, &hooks, android_log_cb, NULL);
+    }
+
+    pthread_mutex_lock(&s_ui_mtx);
+    s_ui.busy = false;
+    zl_ui_refresh(&s_ui);
+    if (wa->kind == WORK_SETUP_SEPARATE) {
+        zl_ui_push_log(&s_ui, ok ? "[DONE] Separated into extras/ cleanly!" : "[FAIL] Separation failed.");
+    } else if (wa->kind == WORK_INSTALL_ZC) {
+        zl_ui_push_log(&s_ui, ok ? "[DONE] ZuCompleluxe installed into extras/!" : "[FAIL] ZuCompleluxe install failed.");
+    }
+    s_worker_active = false;
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+
+    free(wa);
+    return NULL;
+}
+
+static void start_worker_locked(ZlAndroidWorkKind kind, const char *title) {
+    if (s_worker_active) return;
+    AndroidWorkerArgs *wa = (AndroidWorkerArgs *)calloc(1, sizeof(AndroidWorkerArgs));
+    if (!wa) return;
+    wa->kind = kind;
+    snprintf(wa->game_root, sizeof(wa->game_root), "%s", s_ui.game_root);
+    wa->zc_opts = s_ui.zc_opts;
+
+    s_ui.busy = true;
+    snprintf(s_ui.busy_title, sizeof(s_ui.busy_title), "%s", title);
+    s_ui.modal = ZL_MODAL_PROGRESS;
+    s_worker_active = true;
+    s_dirty = true;
+
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&tid, &attr, worker_thread_main, wa) != 0) {
+        s_ui.busy = false;
+        s_worker_active = false;
+        free(wa);
+    }
+    pthread_attr_destroy(&attr);
+}
+
+static void dispatch_pending_action_locked(void) {
+    ZlPlatformAction act = s_ui.pending_action;
+    s_ui.pending_action = ZL_ACTION_NONE;
+    if (act == ZL_ACTION_NONE) return;
+
+    switch (act) {
+        case ZL_ACTION_PICK_ZUMA_DIR:     queue_java_action_locked("PICK_ZUMA_DIR"); break;
+        case ZL_ACTION_PICK_MOD_ZIP:      queue_java_action_locked("PICK_MOD_ZIP"); break;
+        case ZL_ACTION_PICK_MOD_DIR:      queue_java_action_locked("PICK_MOD_DIR"); break;
+        case ZL_ACTION_PICK_PATCH_DIR:    queue_java_action_locked("PICK_PATCH_DIR"); break;
+        case ZL_ACTION_PICK_ZC_LOCAL_FILE: queue_java_action_locked("PICK_ZC_FILE"); break;
+        case ZL_ACTION_GRANT_STORAGE:     queue_java_action_locked("GRANT_STORAGE"); break;
+        case ZL_ACTION_EXIT:              queue_java_action_locked("EXIT"); break;
+        case ZL_ACTION_SETUP_SEPARATE:
+            start_worker_locked(WORK_SETUP_SEPARATE, "Separating into extras/...");
+            break;
+        case ZL_ACTION_RUN_ZC_INSTALL:
+            start_worker_locked(WORK_INSTALL_ZC, "Installing ZuCompleluxe...");
+            break;
+        case ZL_ACTION_LAUNCH_GAME: {
+            char mod_dir[ZL_PATH_MAX] = {0};
+            char patch_dir[ZL_PATH_MAX] = {0};
+            char userdata_dir[ZL_PATH_MAX] = {0};
+            if (s_ui.cfg.selected_mod[0]) {
+                snprintf(mod_dir, sizeof(mod_dir), "%s/%s/%s", s_ui.game_root, ZL_MODS_REL, s_ui.cfg.selected_mod);
+            }
+            if (s_ui.cfg.selected_patch[0]) {
+                snprintf(patch_dir, sizeof(patch_dir), "%s/%s/%s", s_ui.game_root, ZL_PATCH_REL, s_ui.cfg.selected_patch);
+            }
+            zl_resolve_userdata_dir(s_ui.game_root, &s_ui.cfg, userdata_dir, sizeof(userdata_dir));
+            zl_mkdir_p(userdata_dir);
+            snprintf(s_queued_action, sizeof(s_queued_action), "LAUNCH_GAME|%s|%s|%s|%s",
+                     s_ui.game_root, mod_dir, patch_dir, userdata_dir);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeInit(
+    JNIEnv *env, jclass cls, jobject activity, jstring j_init_dir, jboolean j_has_perm) {
+    (void)activity;
+    (*env)->GetJavaVM(env, &s_jvm);
+    if (s_activity_cls) {
+        (*env)->DeleteGlobalRef(env, s_activity_cls);
+        s_activity_cls = NULL;
+    }
+    if (cls) {
+        s_activity_cls = (jclass)(*env)->NewGlobalRef(env, cls);
+    }
+    if (!s_activity_cls) {
+        jclass found = (*env)->FindClass(env, "com/rizkybayuu/zulauncher/ZuLauncherActivity");
+        if (found) {
+            s_activity_cls = (jclass)(*env)->NewGlobalRef(env, found);
+            (*env)->DeleteLocalRef(env, found);
+        }
+    } else {
+        jclass found = (*env)->FindClass(env, "com/rizkybayuu/zulauncher/ZuLauncherActivity");
+        if (found) {
+            (*env)->DeleteGlobalRef(env, s_activity_cls);
+            s_activity_cls = (jclass)(*env)->NewGlobalRef(env, found);
+            (*env)->DeleteLocalRef(env, found);
+        }
+    }
+
+    const char *dir = j_init_dir ? (*env)->GetStringUTFChars(env, j_init_dir, NULL) : NULL;
+    pthread_mutex_lock(&s_ui_mtx);
+    zl_ui_init(&s_ui, dir ? dir : "/storage/emulated/0/Zuma Deluxe");
+    s_ui.has_storage_perm = (j_has_perm == JNI_TRUE);
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+    if (dir) (*env)->ReleaseStringUTFChars(env, j_init_dir, dir);
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSetStoragePerm(
+    JNIEnv *env, jclass cls, jboolean j_has_perm) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&s_ui_mtx);
+    s_ui.has_storage_perm = (j_has_perm == JNI_TRUE);
+    zl_ui_refresh(&s_ui);
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSetTheme(
+    JNIEnv *env, jclass cls, jint theme) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&s_ui_mtx);
+    s_ui.cfg.theme = (theme == 1) ? 1 : 0;
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeUploadFontAtlas(
+    JNIEnv *env, jclass cls,
+    jint atlas_w, jint atlas_h, jfloat base_px,
+    jfloatArray j_adv, jfloatArray j_u0, jfloatArray j_v0, jfloatArray j_u1, jfloatArray j_v1,
+    jfloatArray j_gw, jfloatArray j_gh, jfloatArray j_asc, jfloatArray j_lh,
+    jbyteArray j_alpha) {
+    (void)cls;
+    zc_font_atlas_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.atlas_w = atlas_w;
+    info.atlas_h = atlas_h;
+    info.base_px_size = base_px;
+
+    int max_tot = ZC_FONT_COUNT * ZC_ATLAS_CHAR_COUNT;
+    jsize adv_len = (*env)->GetArrayLength(env, j_adv);
+    int tot = (adv_len < max_tot) ? (int)adv_len : max_tot;
+    if (tot > 0) {
+        (*env)->GetFloatArrayRegion(env, j_adv, 0, tot, &info.advance[0][0]);
+        (*env)->GetFloatArrayRegion(env, j_u0,  0, tot, &info.u0[0][0]);
+        (*env)->GetFloatArrayRegion(env, j_v0,  0, tot, &info.v0[0][0]);
+        (*env)->GetFloatArrayRegion(env, j_u1,  0, tot, &info.u1[0][0]);
+        (*env)->GetFloatArrayRegion(env, j_v1,  0, tot, &info.v1[0][0]);
+        (*env)->GetFloatArrayRegion(env, j_gw,  0, tot, &info.gw[0][0]);
+        (*env)->GetFloatArrayRegion(env, j_gh,  0, tot, &info.gh[0][0]);
+    }
+    jsize asc_len = (*env)->GetArrayLength(env, j_asc);
+    jsize lh_len  = (*env)->GetArrayLength(env, j_lh);
+    int fcnt = ZC_FONT_COUNT;
+    if (asc_len < fcnt) fcnt = (int)asc_len;
+    if (lh_len  < fcnt) fcnt = (int)lh_len;
+    if (fcnt > 0) {
+        (*env)->GetFloatArrayRegion(env, j_asc, 0, fcnt, info.ascent);
+        (*env)->GetFloatArrayRegion(env, j_lh,  0, fcnt, info.line_h);
+    }
+
+    jsize len = (*env)->GetArrayLength(env, j_alpha);
+    jbyte *px = (*env)->GetByteArrayElements(env, j_alpha, NULL);
+    if (px && len >= atlas_w * atlas_h) {
+        zc_clay_gles_upload_atlas(&info, (const uint8_t *)px, false);
+    }
+    if (px) (*env)->ReleaseByteArrayElements(env, j_alpha, px, JNI_ABORT);
+    s_dirty = true;
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSurfaceCreated(
+    JNIEnv *env, jclass cls, jobject surface) {
+    (void)cls;
+    if (s_window) {
+        zc_clay_gles_shutdown();
+        ANativeWindow_release(s_window);
+        s_window = NULL;
+    }
+    s_window = ANativeWindow_fromSurface(env, surface);
+    if (s_window) {
+        zc_clay_gles_init(s_window);
+    }
+    s_dirty = true;
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSurfaceChanged(
+    JNIEnv *env, jclass cls, jint width, jint height, jfloat density) {
+    (void)env; (void)cls;
+    zc_clay_gles_resize(width, height, density);
+    s_dirty = true;
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSurfaceDestroyed(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    zc_clay_gles_shutdown();
+    if (s_window) {
+        ANativeWindow_release(s_window);
+        s_window = NULL;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeRenderFrame(JNIEnv *env, jclass cls, jfloat dt_sec) {
+    (void)env; (void)cls;
+    if (!s_window) return;
+
+    pthread_mutex_lock(&s_ui_mtx);
+    const ZlThemePalette *pal = zl_ui_palette(s_ui.cfg.theme);
+    float cr = (float)((pal->workspace_bg >> 24) & 0xFFu) / 255.0f;
+    float cg = (float)((pal->workspace_bg >> 16) & 0xFFu) / 255.0f;
+    float cb = (float)((pal->workspace_bg >>  8) & 0xFFu) / 255.0f;
+
+    if (zc_clay_gles_begin_frame(cr, cg, cb)) {
+        float lw = zc_clay_gles_logical_w();
+        float lh = zc_clay_gles_logical_h();
+        bool clk = s_clicked_pending;
+        s_clicked_pending = false;
+        float wdy = s_wheel_dy;
+        s_wheel_dy = 0.0f;
+
+        Clay_SetLayoutDimensions((Clay_Dimensions){ lw, lh });
+        Clay_SetPointerState((Clay_Vector2){ s_ptr_x, s_ptr_y }, clk || s_ptr_down);
+        Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, dt_sec > 0.0f ? dt_sec : 0.016f);
+
+        Clay_BeginLayout();
+        zl_ui_build_clay_tree(&s_ui, lw, lh, s_ptr_x, s_ptr_y, clk, wdy);
+        Clay_RenderCommandArray cmds = Clay_EndLayout(dt_sec > 0.0f ? dt_sec : 0.016f);
+        zc_clay_gles_render_commands(cmds);
+        zc_clay_gles_end_frame();
+        dispatch_pending_action_locked();
+    }
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnTouch(
+    JNIEnv *env, jclass cls, jint action, jfloat x, jfloat y) {
+    (void)env; (void)cls;
+    float sc = zc_clay_gles_ui_scale();
+    if (sc < 0.5f) sc = 1.0f;
+    float lx = x / sc;
+    float ly = y / sc;
+
+    pthread_mutex_lock(&s_ui_mtx);
+    static float prev_ly = 0.0f;
+    if (action == 0) {
+        s_ptr_x = lx;
+        s_ptr_y = ly;
+        prev_ly = ly;
+        s_ptr_down = true;
+        s_clicked_pending = true;
+    } else if (action == 2) {
+        float dy = (ly - prev_ly) * 0.05f;
+        prev_ly = ly;
+        s_ptr_x = lx;
+        s_ptr_y = ly;
+        if (dy != 0.0f) {
+            zl_ui_handle_scroll(&s_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(), lx, dy);
+        }
+    } else {
+        s_ptr_x = lx;
+        s_ptr_y = ly;
+        s_ptr_down = false;
+    }
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnScroll(
+    JNIEnv *env, jclass cls, jfloat x, jfloat y, jfloat dx, jfloat dy) {
+    (void)env; (void)cls; (void)dx; (void)y;
+    float sc = zc_clay_gles_ui_scale();
+    if (sc < 0.5f) sc = 1.0f;
+    pthread_mutex_lock(&s_ui_mtx);
+    s_wheel_dy += dy;
+    zl_ui_handle_scroll(&s_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(), x / sc, dy);
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSetGameDir(JNIEnv *env, jclass cls, jstring j_dir) {
+    (void)cls;
+    const char *d = j_dir ? (*env)->GetStringUTFChars(env, j_dir, NULL) : NULL;
+    if (d) {
+        pthread_mutex_lock(&s_ui_mtx);
+        zl_ui_set_game_dir(&s_ui, d);
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
+        (*env)->ReleaseStringUTFChars(env, j_dir, d);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeBeginModSource(JNIEnv *env, jclass cls, jstring j_path) {
+    (void)cls;
+    const char *p = j_path ? (*env)->GetStringUTFChars(env, j_path, NULL) : NULL;
+    if (p) {
+        pthread_mutex_lock(&s_ui_mtx);
+        zl_ui_begin_mod_source(&s_ui, p);
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
+        (*env)->ReleaseStringUTFChars(env, j_path, p);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSetZcLocalPkg(JNIEnv *env, jclass cls, jstring j_path) {
+    (void)cls;
+    const char *p = j_path ? (*env)->GetStringUTFChars(env, j_path, NULL) : NULL;
+    if (p) {
+        pthread_mutex_lock(&s_ui_mtx);
+        s_ui.zc_opts.from_local_file = true;
+        snprintf(s_ui.zc_opts.local_pkg_path, sizeof(s_ui.zc_opts.local_pkg_path), "%s", p);
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
+        (*env)->ReleaseStringUTFChars(env, j_path, p);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeIsBusy(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return s_worker_active ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeIsDirtyAndClear(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    bool d = s_dirty;
+    s_dirty = false;
+    return d ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeGetGameDir(JNIEnv *env, jclass cls) {
+    (void)cls;
+    pthread_mutex_lock(&s_ui_mtx);
+    jstring js = (*env)->NewStringUTF(env, s_ui.game_root);
+    pthread_mutex_unlock(&s_ui_mtx);
+    return js;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativePollJavaAction(JNIEnv *env, jclass cls) {
+    (void)cls;
+    pthread_mutex_lock(&s_ui_mtx);
+    jstring js = (*env)->NewStringUTF(env, s_queued_action);
+    s_queued_action[0] = '\0';
+    pthread_mutex_unlock(&s_ui_mtx);
+    return js;
+}

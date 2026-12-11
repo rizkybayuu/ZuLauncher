@@ -1,0 +1,65 @@
+#ifndef ZL_ZC_INSTALLER_H
+#define ZL_ZC_INSTALLER_H
+
+#include "zl_fs.h"
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    bool is_lite;
+    bool full_game;
+    bool from_local_file;
+    char local_pkg_path[ZL_PATH_MAX];
+    int  target_w;
+    int  target_h;
+} ZlZcInstallOpts;
+
+typedef struct {
+    bool (*http_get)(const char *url, char **out_body, size_t *out_len, void *ctx);
+    bool (*http_download)(const char *url, const char *dst_path, void *ctx);
+    bool (*run_patcher)(const char *pkg_or_exe_path, const char *assets_dir, const char *stage_dir,
+                        const ZlZcInstallOpts *opts, zl_log_fn logger, void *log_ctx);
+    void *ctx;
+} ZlZcPlatformHooks;
+
+/* Smart Release JSON Matcher (immune to nested "uploader": {...} objects per Rule 9.A.2). */
+bool zl_pick_release_asset_url(
+    const char *release_json,
+    bool want_lite,
+    bool prefer_windows_zip,
+    char *out_url,
+    size_t out_cap,
+    char *out_tag,
+    size_t tag_cap
+);
+
+/* Extract ZuCompleluxe executable / assets+modules from a .zip, .exe, or .apk into work_dir. */
+bool zl_unpack_zucompleluxe_package(
+    const char *pkg_path,
+    const char *work_dir,
+    char *out_exe_path,
+    size_t exe_cap,
+    char *out_assets_dir,
+    size_t assets_cap,
+    zl_log_fn logger,
+    void *log_ctx
+);
+
+/* End-to-end Scenario 4: prepare isolated stage of Vanilla ./, run ZuCompleluxe, split to extras/, clean temp. */
+bool zl_install_zucompleluxe(
+    const char *game_root,
+    const ZlZcInstallOpts *opts,
+    const ZlZcPlatformHooks *hooks,
+    zl_log_fn logger,
+    void *log_ctx
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ZL_ZC_INSTALLER_H */

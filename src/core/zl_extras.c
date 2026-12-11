@@ -1,0 +1,248 @@
+#define _POSIX_C_SOURCE 200809L
+#include "zl_extras.h"
+#include "zl_version.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dirent.h>
+#endif
+
+static int count_files_cb(const ZlWalkEntry *ent, void *ctx) {
+    int *cnt = (int *)ctx;
+    if (!ent->is_dir) (*cnt)++;
+    return 0;
+}
+
+static int cmp_item(const void *a, const void *b) {
+    const ZlExtraItem *ia = (const ZlExtraItem *)a;
+    const ZlExtraItem *ib = (const ZlExtraItem *)b;
+    return zl_stricmp(ia->name, ib->name);
+}
+
+static void inspect_extra_item(ZlExtraItem *it, bool is_patch) {
+    zl_walk_dir(it->dir_path, count_files_cb, &it->file_count);
+    char tmp[ZL_PATH_MAX];
+    it->has_levels_xml = zl_resolve_ci_file(it->dir_path, "levels/levels.xml", tmp, sizeof(tmp));
+    it->has_images = zl_resolve_ci_dir(it->dir_path, "images", tmp, sizeof(tmp));
+    it->has_overlay_xml = zl_resolve_ci_file(it->dir_path, "properties/overlay.xml", tmp, sizeof(tmp));
+
+    if (is_patch) {
+        static const char *const kExes[] = {
+            "Zuma.exe", "popcapgame1.exe", "Zuma Deluxe.exe", "ZumaDeluxe.exe"
+        };
+        for (size_t i = 0; i < sizeof(kExes) / sizeof(kExes[0]); ++i) {
+            if (zl_resolve_ci_file(it->dir_path, kExes[i], tmp, sizeof(tmp))) {
+                it->has_exe = true;
+                snprintf(it->exe_name, sizeof(it->exe_name), "%s", zl_path_basename(tmp));
+                break;
+            }
+        }
+        char mod_dir[ZL_PATH_MAX];
+        if (zl_resolve_ci_dir(it->dir_path, "modules", mod_dir, sizeof(mod_dir))) {
+#ifdef _WIN32
+            char pat[ZL_PATH_MAX];
+            zl_path_join(pat, sizeof(pat), mod_dir, "*.dll");
+            WIN32_FIND_DATAA fd;
+            HANDLE h = FindFirstFileA(pat, &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                do {
+                    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) it->dll_count++;
+                } while (FindNextFileA(h, &fd));
+                FindClose(h);
+            }
+#else
+            DIR *d = opendir(mod_dir);
+            if (d) {
+                struct dirent *de;
+                while ((de = readdir(d)) != NULL) {
+                    size_t nl = strlen(de->d_name);
+                    if (nl > 4 && zl_stricmp(de->d_name + nl - 4, ".dll") == 0) it->dll_count++;
+                }
+                closedir(d);
+            }
+#endif
+        }
+    }
+}
+
+static void scan_bucket(const char *bucket_dir, ZlExtraItem *arr, int *out_cnt, bool is_patch) {
+    *out_cnt = 0;
+    if (!zl_dir_exists(bucket_dir)) return;
+
+#ifdef _WIN32
+    char search[ZL_PATH_MAX];
+    zl_path_join(search, sizeof(search), bucket_dir, "*");
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(search, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (fd.cFileName[0] == '.') continue;
+            if (*out_cnt >= ZL_MAX_ITEMS) break;
+            ZlExtraItem *it = &arr[(*out_cnt)++];
+            memset(it, 0, sizeof(*it));
+            snprintf(it->name, sizeof(it->name), "%s", fd.cFileName);
+            zl_path_join(it->dir_path, sizeof(it->dir_path), bucket_dir, fd.cFileName);
+            inspect_extra_item(it, is_patch);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(bucket_dir);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL && *out_cnt < ZL_MAX_ITEMS) {
+            if (de->d_name[0] == '.') continue;
+            char sub[ZL_PATH_MAX];
+            zl_path_join(sub, sizeof(sub), bucket_dir, de->d_name);
+            if (!zl_dir_exists(sub)) continue;
+            ZlExtraItem *it = &arr[(*out_cnt)++];
+            memset(it, 0, sizeof(*it));
+            snprintf(it->name, sizeof(it->name), "%.127s", de->d_name);
+            snprintf(it->dir_path, sizeof(it->dir_path), "%s", sub);
+            inspect_extra_item(it, is_patch);
+        }
+        closedir(d);
+    }
+#endif
+
+    if (*out_cnt > 1) {
+        qsort(arr, (size_t)*out_cnt, sizeof(ZlExtraItem), cmp_item);
+    }
+}
+
+void zl_extras_scan(const char *game_root, ZlExtrasCatalog *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (!game_root || !game_root[0]) return;
+
+    char mods_dir[ZL_PATH_MAX], patch_dir[ZL_PATH_MAX];
+    zl_path_join(mods_dir, sizeof(mods_dir), game_root, ZL_MODS_REL);
+    zl_path_join(patch_dir, sizeof(patch_dir), game_root, ZL_PATCH_REL);
+
+    scan_bucket(mods_dir, out->mods, &out->mod_count, false);
+    scan_bucket(patch_dir, out->patches, &out->patch_count, true);
+}
+
+bool zl_extras_delete_item(const char *game_root, bool is_patch, const char *name) {
+    if (!game_root || !name || !name[0] || !zl_path_is_safe_rel(name)) return false;
+    char bucket[ZL_PATH_MAX], target[ZL_PATH_MAX];
+    zl_path_join(bucket, sizeof(bucket), game_root, is_patch ? ZL_PATCH_REL : ZL_MODS_REL);
+    zl_path_join(target, sizeof(target), bucket, name);
+    if (!zl_dir_exists(target)) return false;
+    return zl_rm_tree(target);
+}
+
+void zl_config_defaults(ZlConfig *cfg) {
+    if (!cfg) return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->share_vanilla_userdata = false;
+    cfg->theme = 0;
+}
+
+static void trim_crlf(char *s) {
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == '\r' || s[n - 1] == '\n' || s[n - 1] == ' ' || s[n - 1] == '\t')) {
+        s[--n] = '\0';
+    }
+}
+
+bool zl_config_load(const char *game_root, ZlConfig *cfg) {
+    zl_config_defaults(cfg);
+    if (!game_root || !game_root[0]) return false;
+    snprintf(cfg->last_game_dir, sizeof(cfg->last_game_dir), "%s", game_root);
+
+    char ini_path[ZL_PATH_MAX];
+    zl_path_join(ini_path, sizeof(ini_path), game_root, ZL_INI_REL);
+    FILE *fp = fopen(ini_path, "r");
+    if (!fp) return false;
+
+    char line[ZL_PATH_MAX + 64];
+    while (fgets(line, sizeof(line), fp)) {
+        trim_crlf(line);
+        if (!line[0] || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char *k = line;
+        const char *v = eq + 1;
+        if (strcmp(k, "SelectedMod") == 0) {
+            snprintf(cfg->selected_mod, sizeof(cfg->selected_mod), "%s", v);
+        } else if (strcmp(k, "SelectedPatch") == 0) {
+            snprintf(cfg->selected_patch, sizeof(cfg->selected_patch), "%s", v);
+        } else if (strcmp(k, "ShareVanillaUserdata") == 0) {
+            cfg->share_vanilla_userdata = (atoi(v) != 0);
+        } else if (strcmp(k, "Theme") == 0) {
+            cfg->theme = atoi(v);
+        } else if (strcmp(k, "LastGameDir") == 0 && v[0]) {
+            snprintf(cfg->last_game_dir, sizeof(cfg->last_game_dir), "%s", v);
+        }
+    }
+    fclose(fp);
+    return true;
+}
+
+bool zl_config_save(const char *game_root, const ZlConfig *cfg) {
+    if (!game_root || !game_root[0] || !cfg) return false;
+    char ini_path[ZL_PATH_MAX];
+    zl_path_join(ini_path, sizeof(ini_path), game_root, ZL_INI_REL);
+    char extras_dir[ZL_PATH_MAX];
+    zl_path_join(extras_dir, sizeof(extras_dir), game_root, ZL_EXTRAS_DIR);
+    if (!zl_mkdir_p(extras_dir)) return false;
+
+    FILE *fp = fopen(ini_path, "w");
+    if (!fp) return false;
+    fprintf(fp,
+        "[ZuLauncher]\n"
+        "SelectedMod=%s\n"
+        "SelectedPatch=%s\n"
+        "ShareVanillaUserdata=%d\n"
+        "Theme=%d\n"
+        "LastGameDir=%s\n",
+        cfg->selected_mod,
+        cfg->selected_patch,
+        cfg->share_vanilla_userdata ? 1 : 0,
+        cfg->theme,
+        cfg->last_game_dir[0] ? cfg->last_game_dir : game_root
+    );
+    fclose(fp);
+    return true;
+}
+
+void zl_resolve_userdata_dir(
+    const char *game_root,
+    const ZlConfig *cfg,
+    char *out_dir,
+    size_t cap
+) {
+    if (!out_dir || cap == 0) return;
+    out_dir[0] = '\0';
+    if (!game_root || !game_root[0]) return;
+
+    bool is_vanilla = (!cfg || (!cfg->selected_mod[0] && !cfg->selected_patch[0]));
+    if (is_vanilla || (cfg && cfg->share_vanilla_userdata)) {
+        zl_path_join(out_dir, cap, game_root, "userdata");
+        return;
+    }
+
+    char raw_slot[300];
+    if (cfg->selected_mod[0] && cfg->selected_patch[0]) {
+        snprintf(raw_slot, sizeof(raw_slot), "%s__%s", cfg->selected_mod, cfg->selected_patch);
+    } else if (cfg->selected_mod[0]) {
+        snprintf(raw_slot, sizeof(raw_slot), "mod_%s", cfg->selected_mod);
+    } else {
+        snprintf(raw_slot, sizeof(raw_slot), "patch_%s", cfg->selected_patch);
+    }
+    char safe_slot[256];
+    zl_sanitize_slot_name(raw_slot, safe_slot, sizeof(safe_slot));
+
+    char ud_root[ZL_PATH_MAX];
+    zl_path_join(ud_root, sizeof(ud_root), game_root, ZL_USERDATA_REL);
+    zl_path_join(out_dir, cap, ud_root, safe_slot);
+}

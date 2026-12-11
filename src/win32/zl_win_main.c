@@ -1,0 +1,746 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0501
+#endif
+#ifndef WINVER
+#define WINVER 0x0501
+#endif
+
+#define CLAY_IMPLEMENTATION
+#include "../../third_party/clay/clay.h"
+#include "../core/zl_extras.h"
+#include "../core/zl_fs.h"
+#include "../core/zl_migrator.h"
+#include "../core/zl_mod_installer.h"
+#include "../core/zl_stage_win.h"
+#include "../core/zl_ui_state.h"
+#include "../core/zl_validator.h"
+#include "../core/zl_version.h"
+#include "../core/zl_zc_installer.h"
+#include "zl_win_http.h"
+#include "zl_win_inproc_patch.h"
+
+#include <windows.h>
+#include <windowsx.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <objbase.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define WM_ZL_WORKER_DONE (WM_APP + 1)
+#define WM_ZL_LOG_MSG     (WM_APP + 2)
+
+#define ZL_CLIP_STACK_MAX 16
+
+typedef struct {
+    HWND      hwnd;
+    ZlUiState ui;
+    uint8_t  *clay_mem;
+    HDC       measure_dc;
+    HDC       mem_dc;
+    HBITMAP   mem_bmp;
+    void     *mem_bits;
+    int       bmp_w;
+    int       bmp_h;
+    HFONT     fonts[5];
+    HANDLE    font_res[4];
+    float     mouse_x;
+    float     mouse_y;
+    bool      mouse_down;
+    float     wheel_dy;
+    bool      dirty;
+    HANDLE    worker_thread;
+} ZlWinApp;
+
+static ZlWinApp g_app;
+
+static COLORREF clay_to_colorref(Clay_Color c) {
+    return RGB((int)c.r, (int)c.g, (int)c.b);
+}
+
+static void load_rc_font(int res_id, int slot) {
+    HRSRC hr = FindResourceA(NULL, MAKEINTRESOURCEA(res_id), RT_RCDATA);
+    if (!hr) return;
+    HGLOBAL hg = LoadResource(NULL, hr);
+    if (!hg) return;
+    DWORD sz = SizeofResource(NULL, hr);
+    void *ptr = LockResource(hg);
+    if (!ptr || sz == 0) return;
+    DWORD cnt = 0;
+    HANDLE h = AddFontMemResourceEx(ptr, sz, NULL, &cnt);
+    if (h && slot >= 0 && slot < 4) g_app.font_res[slot] = h;
+}
+
+static void init_fonts(void) {
+    load_rc_font(103, 0);
+    load_rc_font(104, 1);
+    load_rc_font(105, 2);
+    load_rc_font(106, 3);
+
+    g_app.fonts[0] = CreateFontA(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, "Atkinson Hyperlegible");
+    g_app.fonts[1] = CreateFontA(-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, "Atkinson Hyperlegible");
+    g_app.fonts[2] = CreateFontA(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        FIXED_PITCH | FF_MODERN, "JetBrains Mono");
+    g_app.fonts[3] = CreateFontA(-12, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        FIXED_PITCH | FF_MODERN, "JetBrains Mono");
+    g_app.fonts[4] = CreateFontA(-18, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, "Atkinson Hyperlegible");
+
+    for (int i = 0; i < 5; ++i) {
+        if (!g_app.fonts[i]) {
+            g_app.fonts[i] = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        }
+    }
+}
+
+static void update_titlebar_theme(HWND hwnd, bool is_dark) {
+    typedef HRESULT (WINAPI *PFN_DwmSet)(HWND, DWORD, LPCVOID, DWORD);
+    static HMODULE s_hDwm = NULL;
+    static PFN_DwmSet s_pfn = NULL;
+    static bool s_tried_dwm = false;
+    if (!s_tried_dwm) {
+        s_tried_dwm = true;
+        s_hDwm = LoadLibraryA("dwmapi.dll");
+        if (s_hDwm) {
+            s_pfn = (PFN_DwmSet)GetProcAddress(s_hDwm, "DwmSetWindowAttribute");
+        }
+    }
+    if (s_pfn) {
+        BOOL val = is_dark ? TRUE : FALSE;
+        s_pfn(hwnd, 20u, &val, sizeof(val));
+        s_pfn(hwnd, 19u, &val, sizeof(val));
+    }
+}
+
+static Clay_Dimensions measure_clay_text(Clay_StringSlice text, Clay_TextElementConfig *cfg, void *ud) {
+    (void)ud;
+    Clay_Dimensions dims = { 0.0f, 16.0f };
+    if (!g_app.measure_dc || !text.chars || text.length <= 0) return dims;
+    uint16_t fid = (cfg && cfg->fontId < 5) ? cfg->fontId : 0;
+    HFONT old_f = (HFONT)SelectObject(g_app.measure_dc, g_app.fonts[fid]);
+    SIZE sz = { 0, 0 };
+    GetTextExtentPoint32A(g_app.measure_dc, text.chars, (int)text.length, &sz);
+    SelectObject(g_app.measure_dc, old_f);
+    dims.width = (float)sz.cx;
+    dims.height = (float)sz.cy;
+    return dims;
+}
+
+static void handle_clay_err(Clay_ErrorData err) {
+    (void)err;
+}
+
+static void ensure_backbuffer(int w, int h) {
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (g_app.mem_dc && g_app.bmp_w == w && g_app.bmp_h == h) return;
+    if (g_app.mem_bmp) {
+        DeleteObject(g_app.mem_bmp);
+        g_app.mem_bmp = NULL;
+        g_app.mem_bits = NULL;
+    }
+    if (!g_app.mem_dc) {
+        HDC scr = GetDC(NULL);
+        g_app.mem_dc = CreateCompatibleDC(scr);
+        ReleaseDC(NULL, scr);
+    }
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    g_app.mem_bmp = CreateDIBSection(g_app.mem_dc, &bmi, DIB_RGB_COLORS, &g_app.mem_bits, NULL, 0);
+    if (g_app.mem_bmp) {
+        SelectObject(g_app.mem_dc, g_app.mem_bmp);
+        g_app.bmp_w = w;
+        g_app.bmp_h = h;
+    }
+}
+
+static void render_clay_to_dib(int w, int h, bool pointer_pressed_this_frame) {
+    ensure_backbuffer(w, h);
+    if (!g_app.mem_dc) return;
+
+    Clay_SetLayoutDimensions((Clay_Dimensions){ (float)w, (float)h });
+    Clay_SetPointerState((Clay_Vector2){ g_app.mouse_x, g_app.mouse_y }, pointer_pressed_this_frame);
+    Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, 0.016f);
+
+    Clay_BeginLayout();
+    zl_ui_build_clay_tree(&g_app.ui, (float)w, (float)h, g_app.mouse_x, g_app.mouse_y, pointer_pressed_this_frame, g_app.wheel_dy);
+    Clay_RenderCommandArray cmds = Clay_EndLayout(0.016f);
+
+    const ZlThemePalette *pal = zl_ui_palette(g_app.ui.cfg.theme);
+    RECT full_rc = { 0, 0, w, h };
+    HBRUSH bg_br = CreateSolidBrush(RGB((pal->workspace_bg >> 24) & 0xFF, (pal->workspace_bg >> 16) & 0xFF, (pal->workspace_bg >> 8) & 0xFF));
+    FillRect(g_app.mem_dc, &full_rc, bg_br);
+    DeleteObject(bg_br);
+
+    int clip_stack[ZL_CLIP_STACK_MAX];
+    int clip_depth = 0;
+
+    for (int32_t i = 0; i < cmds.length; ++i) {
+        Clay_RenderCommand *cmd = Clay_RenderCommandArray_Get(&cmds, i);
+        RECT rc = {
+            (LONG)cmd->boundingBox.x,
+            (LONG)cmd->boundingBox.y,
+            (LONG)(cmd->boundingBox.x + cmd->boundingBox.width),
+            (LONG)(cmd->boundingBox.y + cmd->boundingBox.height)
+        };
+
+        switch (cmd->commandType) {
+            case CLAY_RENDER_COMMAND_TYPE_RECTANGLE: {
+                Clay_RectangleRenderData *rd = &cmd->renderData.rectangle;
+                if (rd->backgroundColor.a < 1.0f) break;
+                HBRUSH br = CreateSolidBrush(clay_to_colorref(rd->backgroundColor));
+                float r = rd->cornerRadius.topLeft;
+                if (r > 0.5f) {
+                    int rad = (int)(r * 2.0f);
+                    HPEN pen = CreatePen(PS_SOLID, 1, clay_to_colorref(rd->backgroundColor));
+                    HBRUSH ob = (HBRUSH)SelectObject(g_app.mem_dc, br);
+                    HPEN op = (HPEN)SelectObject(g_app.mem_dc, pen);
+                    RoundRect(g_app.mem_dc, rc.left, rc.top, rc.right, rc.bottom, rad, rad);
+                    SelectObject(g_app.mem_dc, ob);
+                    SelectObject(g_app.mem_dc, op);
+                    DeleteObject(pen);
+                } else {
+                    FillRect(g_app.mem_dc, &rc, br);
+                }
+                DeleteObject(br);
+                break;
+            }
+            case CLAY_RENDER_COMMAND_TYPE_BORDER: {
+                Clay_BorderRenderData *bd = &cmd->renderData.border;
+                COLORREF col = clay_to_colorref(bd->color);
+                if (bd->width.top > 0 && bd->width.bottom > 0 && bd->width.left > 0 && bd->width.right > 0) {
+                    HPEN pen = CreatePen(PS_SOLID, 1, col);
+                    HPEN op = (HPEN)SelectObject(g_app.mem_dc, pen);
+                    HBRUSH ob = (HBRUSH)SelectObject(g_app.mem_dc, GetStockObject(NULL_BRUSH));
+                    int rad = (int)(bd->cornerRadius.topLeft * 2.0f);
+                    if (rad > 1) RoundRect(g_app.mem_dc, rc.left, rc.top, rc.right, rc.bottom, rad, rad);
+                    else Rectangle(g_app.mem_dc, rc.left, rc.top, rc.right, rc.bottom);
+                    SelectObject(g_app.mem_dc, ob);
+                    SelectObject(g_app.mem_dc, op);
+                    DeleteObject(pen);
+                } else {
+                    HPEN pen = CreatePen(PS_SOLID, 1, col);
+                    HPEN op = (HPEN)SelectObject(g_app.mem_dc, pen);
+                    if (bd->width.top > 0) { MoveToEx(g_app.mem_dc, rc.left, rc.top, NULL); LineTo(g_app.mem_dc, rc.right, rc.top); }
+                    if (bd->width.bottom > 0) { MoveToEx(g_app.mem_dc, rc.left, rc.bottom - 1, NULL); LineTo(g_app.mem_dc, rc.right, rc.bottom - 1); }
+                    if (bd->width.left > 0) { MoveToEx(g_app.mem_dc, rc.left, rc.top, NULL); LineTo(g_app.mem_dc, rc.left, rc.bottom); }
+                    if (bd->width.right > 0) { MoveToEx(g_app.mem_dc, rc.right - 1, rc.top, NULL); LineTo(g_app.mem_dc, rc.right - 1, rc.bottom); }
+                    SelectObject(g_app.mem_dc, op);
+                    DeleteObject(pen);
+                }
+                break;
+            }
+            case CLAY_RENDER_COMMAND_TYPE_TEXT: {
+                Clay_TextRenderData *td = &cmd->renderData.text;
+                if (!td->stringContents.chars || td->stringContents.length <= 0) break;
+                uint16_t fid = (td->fontId < 5) ? td->fontId : 0;
+                SetBkMode(g_app.mem_dc, TRANSPARENT);
+                SetTextColor(g_app.mem_dc, clay_to_colorref(td->textColor));
+                HFONT old_f = (HFONT)SelectObject(g_app.mem_dc, g_app.fonts[fid]);
+                DrawTextA(g_app.mem_dc, td->stringContents.chars, (int)td->stringContents.length,
+                          &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(g_app.mem_dc, old_f);
+                break;
+            }
+            case CLAY_RENDER_COMMAND_TYPE_SCISSOR_START: {
+                if (clip_depth < ZL_CLIP_STACK_MAX) {
+                    clip_stack[clip_depth++] = SaveDC(g_app.mem_dc);
+                    IntersectClipRect(g_app.mem_dc, rc.left, rc.top, rc.right, rc.bottom);
+                }
+                break;
+            }
+            case CLAY_RENDER_COMMAND_TYPE_SCISSOR_END: {
+                if (clip_depth > 0) {
+                    RestoreDC(g_app.mem_dc, clip_stack[--clip_depth]);
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    while (clip_depth > 0) {
+        RestoreDC(g_app.mem_dc, clip_stack[--clip_depth]);
+    }
+}
+
+/* Native Windows Folder Picker: SHBrowseForFolderA with BIF_EDITBOX + modern styling (0 Vista static deps) */
+static int CALLBACK browse_cb(HWND hwnd, UINT uMsg, LPARAM lParam, LPARAM lpData) {
+    (void)lParam;
+    if (uMsg == BFFM_INITIALIZED && lpData) {
+        SendMessageA(hwnd, BFFM_SETSELECTIONA, TRUE, lpData);
+    }
+    return 0;
+}
+
+static bool pick_folder_dialog(HWND owner, const char *title, const char *init_dir, char *out_path, size_t cap) {
+    BROWSEINFOA bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.hwndOwner = owner;
+    bi.lpszTitle = title;
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+    bi.lpfn = browse_cb;
+    bi.lParam = (LPARAM)(init_dir && init_dir[0] ? init_dir : NULL);
+
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
+    bool ok = false;
+    if (pidl) {
+        char buf[MAX_PATH] = { 0 };
+        if (SHGetPathFromIDListA(pidl, buf)) {
+            snprintf(out_path, cap, "%s", buf);
+            ok = true;
+        }
+        CoTaskMemFree(pidl);
+    }
+    if (SUCCEEDED(hr)) CoUninitialize();
+    return ok;
+}
+
+static bool pick_file_dialog(HWND owner, const char *filter, const char *title, char *out_path, size_t cap) {
+    char buf[MAX_PATH] = { 0 };
+    OPENFILENAMEA ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = sizeof(buf);
+    ofn.lpstrTitle = title;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameA(&ofn)) {
+        snprintf(out_path, cap, "%s", buf);
+        return true;
+    }
+    return false;
+}
+
+static void win_log_forward(const char *msg, void *ctx) {
+    (void)ctx;
+    char *copy = _strdup(msg ? msg : "");
+    if (copy && g_app.hwnd) {
+        PostMessageA(g_app.hwnd, WM_ZL_LOG_MSG, 0, (LPARAM)copy);
+    } else {
+        free(copy);
+    }
+}
+
+static bool win_spawn_and_wait(const char *exe_path, const char *params, const char *work_dir, DWORD *out_exit_code) {
+    if (out_exit_code) *out_exit_code = 1;
+    SHELLEXECUTEINFOA sei;
+    memset(&sei, 0, sizeof(sei));
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = "open";
+    sei.lpFile = exe_path;
+    sei.lpParameters = (params && params[0]) ? params : NULL;
+    sei.lpDirectory = (work_dir && work_dir[0]) ? work_dir : NULL;
+    sei.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExA(&sei)) {
+        return false;
+    }
+    if (sei.hProcess) {
+        WaitForSingleObject(sei.hProcess, INFINITE);
+        DWORD code = 0;
+        if (GetExitCodeProcess(sei.hProcess, &code) && out_exit_code) {
+            *out_exit_code = code;
+        }
+        CloseHandle(sei.hProcess);
+    } else if (out_exit_code) {
+        *out_exit_code = 0;
+    }
+    return true;
+}
+
+static bool win_run_zc_patcher(const char *pkg_or_exe_path, const char *assets_dir, const char *stage_dir,
+                               const ZlZcInstallOpts *opts, zl_log_fn logger, void *log_ctx) {
+    if (!pkg_or_exe_path || !pkg_or_exe_path[0]) {
+        return zl_win_inproc_patch_stage(assets_dir, stage_dir, opts, logger, log_ctx);
+    }
+    size_t plen = strlen(pkg_or_exe_path);
+    if (plen < 4 || zl_stricmp(pkg_or_exe_path + plen - 4, ".exe") != 0) {
+        return zl_win_inproc_patch_stage(assets_dir, stage_dir, opts, logger, log_ctx);
+    }
+    char params[2048];
+    snprintf(params, sizeof(params),
+             "--non-interactive %s --dir \"%s\" --res %dx%d",
+             (opts->full_game && !opts->is_lite) ? "--full-game" : "--patch-only",
+             stage_dir,
+             opts->target_w > 0 ? opts->target_w : 1200,
+             opts->target_h > 0 ? opts->target_h : 675);
+
+    DWORD exit_code = 1;
+    if (!win_spawn_and_wait(pkg_or_exe_path, params, stage_dir, &exit_code)) {
+        if (logger) logger("[ERROR] Failed launching ZuCompleluxe patcher process.", log_ctx);
+        return false;
+    }
+    return exit_code == 0;
+}
+
+typedef enum {
+    WORK_NONE = 0,
+    WORK_SETUP_SEPARATE,
+    WORK_INSTALL_ZC,
+    WORK_LAUNCH_GAME
+} ZlWorkKind;
+
+static DWORD WINAPI worker_proc(LPVOID param) {
+    ZlWorkKind kind = (ZlWorkKind)(uintptr_t)param;
+    bool ok = false;
+
+    if (kind == WORK_SETUP_SEPARATE) {
+        ok = zl_migrate_root_to_extras(g_app.ui.game_root, "ZuCompleluxe", "Zuma Compleluxe", win_log_forward, NULL);
+    } else if (kind == WORK_INSTALL_ZC) {
+        ZlZcPlatformHooks hooks = {
+            .http_get = zl_win_http_get,
+            .http_download = zl_win_http_download,
+            .run_patcher = win_run_zc_patcher,
+            .ctx = NULL
+        };
+        ok = zl_install_zucompleluxe(g_app.ui.game_root, &g_app.ui.zc_opts, &hooks, win_log_forward, NULL);
+    } else if (kind == WORK_LAUNCH_GAME) {
+        ZlLaunchPlan plan;
+        if (zl_prepare_launch_plan(g_app.ui.game_root, &g_app.ui.report, &g_app.ui.cfg, &plan, win_log_forward, NULL)) {
+            char exe_full[ZL_PATH_MAX];
+            zl_path_join(exe_full, sizeof(exe_full), plan.runtime_dir, plan.exe_rel);
+            win_log_forward("[LAUNCH] Starting game session...", NULL);
+            if (win_spawn_and_wait(exe_full, NULL, plan.runtime_dir, NULL)) {
+                ok = true;
+            } else {
+                win_log_forward("[ERROR] Failed launching Zuma executable.", NULL);
+            }
+            zl_finish_launch_plan(&plan, win_log_forward, NULL);
+        }
+    }
+
+    if (g_app.hwnd) {
+        PostMessageA(g_app.hwnd, WM_ZL_WORKER_DONE, (WPARAM)kind, (LPARAM)(ok ? 1 : 0));
+    }
+    return 0;
+}
+
+static void start_worker(ZlWorkKind kind, const char *title) {
+    if (g_app.ui.busy) return;
+    g_app.ui.busy = true;
+    snprintf(g_app.ui.busy_title, sizeof(g_app.ui.busy_title), "%s", title);
+    if (kind != WORK_LAUNCH_GAME) {
+        g_app.ui.modal = ZL_MODAL_PROGRESS;
+    }
+    g_app.dirty = true;
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+    g_app.worker_thread = CreateThread(NULL, 0, worker_proc, (LPVOID)(uintptr_t)kind, 0, NULL);
+}
+
+static void process_pending_ui_action(HWND hwnd) {
+    ZlPlatformAction act = g_app.ui.pending_action;
+    g_app.ui.pending_action = ZL_ACTION_NONE;
+    if (act == ZL_ACTION_NONE) return;
+
+    char picked[ZL_PATH_MAX] = { 0 };
+    switch (act) {
+        case ZL_ACTION_PICK_ZUMA_DIR:
+            if (pick_folder_dialog(hwnd, "Select Zuma Deluxe Game Folder", g_app.ui.game_root, picked, sizeof(picked))) {
+                zl_ui_set_game_dir(&g_app.ui, picked);
+            }
+            break;
+        case ZL_ACTION_PICK_MOD_ZIP:
+            if (pick_file_dialog(hwnd, "ZIP Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0", "Select Mod/Patch ZIP", picked, sizeof(picked))) {
+                zl_ui_begin_mod_source(&g_app.ui, picked);
+            }
+            break;
+        case ZL_ACTION_PICK_MOD_DIR:
+            if (pick_folder_dialog(hwnd, "Select Mod Folder", g_app.ui.game_root, picked, sizeof(picked))) {
+                zl_ui_begin_mod_source(&g_app.ui, picked);
+            }
+            break;
+        case ZL_ACTION_PICK_PATCH_DIR:
+            if (pick_folder_dialog(hwnd, "Select Custom Patch Folder", g_app.ui.game_root, picked, sizeof(picked))) {
+                zl_ui_begin_mod_source(&g_app.ui, picked);
+                if (g_app.ui.modal == ZL_MODAL_MOD_CONFIRM) {
+                    g_app.ui.mod_kind_override = ZL_PKG_PATCH;
+                }
+            }
+            break;
+        case ZL_ACTION_PICK_ZC_LOCAL_FILE:
+            if (pick_file_dialog(hwnd, "ZuCompleluxe Archive/EXE (*.zip;*.exe)\0*.zip;*.exe\0All Files (*.*)\0*.*\0", "Select ZuCompleluxe Package", picked, sizeof(picked))) {
+                g_app.ui.zc_opts.from_local_file = true;
+                snprintf(g_app.ui.zc_opts.local_pkg_path, sizeof(g_app.ui.zc_opts.local_pkg_path), "%s", picked);
+            }
+            break;
+        case ZL_ACTION_SETUP_SEPARATE:
+            start_worker(WORK_SETUP_SEPARATE, "Separating into extras/...");
+            break;
+        case ZL_ACTION_RUN_ZC_INSTALL:
+            start_worker(WORK_INSTALL_ZC, "Installing ZuCompleluxe...");
+            break;
+        case ZL_ACTION_LAUNCH_GAME:
+            start_worker(WORK_LAUNCH_GAME, "Running Zuma Deluxe...");
+            break;
+        case ZL_ACTION_TOGGLE_THEME:
+            update_titlebar_theme(hwnd, g_app.ui.cfg.theme == 0);
+            break;
+        case ZL_ACTION_EXIT:
+            PostMessageA(hwnd, WM_CLOSE, 0, 0);
+            break;
+        default:
+            break;
+    }
+    g_app.dirty = true;
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CREATE: {
+            g_app.hwnd = hwnd;
+            HICON hIcon = LoadIconA(GetModuleHandleA(NULL), MAKEINTRESOURCEA(101));
+            if (hIcon) {
+                SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)hIcon);
+                SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIcon);
+            }
+            update_titlebar_theme(hwnd, g_app.ui.cfg.theme == 0);
+            return 0;
+        }
+        case WM_SIZE:
+            g_app.dirty = true;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_MOUSEMOVE: {
+            float nx = (float)GET_X_LPARAM(lParam);
+            float ny = (float)GET_Y_LPARAM(lParam);
+            if (nx != g_app.mouse_x || ny != g_app.mouse_y) {
+                g_app.mouse_x = nx;
+                g_app.mouse_y = ny;
+                g_app.dirty = true;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_LBUTTONDOWN:
+            g_app.mouse_x = (float)GET_X_LPARAM(lParam);
+            g_app.mouse_y = (float)GET_Y_LPARAM(lParam);
+            g_app.mouse_down = true;
+            {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                render_clay_to_dib(rc.right - rc.left, rc.bottom - rc.top, true);
+                process_pending_ui_action(hwnd);
+            }
+            g_app.dirty = true;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_LBUTTONUP:
+            g_app.mouse_down = false;
+            g_app.dirty = true;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_MOUSEWHEEL: {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            float dy = (float)GET_WHEEL_DELTA_WPARAM(wParam) / 120.0f;
+            zl_ui_handle_scroll(&g_app.ui, (float)(rc.right - rc.left), (float)(rc.bottom - rc.top), g_app.mouse_x, dy);
+            g_app.dirty = true;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        case WM_ZL_LOG_MSG: {
+            char *s = (char *)lParam;
+            if (s) {
+                zl_ui_push_log(&g_app.ui, s);
+                free(s);
+                g_app.dirty = true;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_ZL_WORKER_DONE: {
+            if (g_app.worker_thread) {
+                CloseHandle(g_app.worker_thread);
+                g_app.worker_thread = NULL;
+            }
+            g_app.ui.busy = false;
+            zl_ui_refresh(&g_app.ui);
+            ZlWorkKind kind = (ZlWorkKind)wParam;
+            bool ok = (lParam != 0);
+            if (kind == WORK_SETUP_SEPARATE) {
+                zl_ui_push_log(&g_app.ui, ok ? "[DONE] Separated into extras/ cleanly!" : "[FAIL] Separation encountered errors.");
+            } else if (kind == WORK_INSTALL_ZC) {
+                zl_ui_push_log(&g_app.ui, ok ? "[DONE] ZuCompleluxe installed into extras/!" : "[FAIL] ZuCompleluxe install failed.");
+            } else if (kind == WORK_LAUNCH_GAME) {
+                zl_ui_push_log(&g_app.ui, "[READY] Session ended.");
+            }
+            g_app.dirty = true;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            int w = rc.right - rc.left;
+            int h = rc.bottom - rc.top;
+            render_clay_to_dib(w, h, false);
+            if (g_app.mem_dc) {
+                BitBlt(hdc, 0, 0, w, h, g_app.mem_dc, 0, 0, SRCCOPY);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+static bool save_dib_to_bmp(const char *path, int w, int h, const void *bits) {
+    if (!path || !bits || w <= 0 || h <= 0) return false;
+    uint32_t img_sz = (uint32_t)w * (uint32_t)h * 4u;
+    BITMAPFILEHEADER bfh;
+    memset(&bfh, 0, sizeof(bfh));
+    bfh.bfType = 0x4D42;
+    bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+    bfh.bfSize = bfh.bfOffBits + img_sz;
+
+    BITMAPINFOHEADER bih;
+    memset(&bih, 0, sizeof(bih));
+    bih.biSize = sizeof(BITMAPINFOHEADER);
+    bih.biWidth = w;
+    bih.biHeight = -h;
+    bih.biPlanes = 1;
+    bih.biBitCount = 32;
+    bih.biCompression = BI_RGB;
+    bih.biSizeImage = img_sz;
+
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return false;
+    fwrite(&bfh, 1, sizeof(bfh), fp);
+    fwrite(&bih, 1, sizeof(bih), fp);
+    fwrite(bits, 1, img_sz, fp);
+    fclose(fp);
+    return true;
+}
+
+static bool next_cli_token(const char **pcur, char *out, size_t cap) {
+    const char *p = *pcur;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (!*p) {
+        *pcur = p;
+        return false;
+    }
+    size_t n = 0;
+    bool in_quote = false;
+    while (*p) {
+        if (*p == '"') {
+            in_quote = !in_quote;
+            ++p;
+            continue;
+        }
+        if (!in_quote && (*p == ' ' || *p == '\t')) break;
+        if (n + 1 < cap) out[n++] = *p;
+        ++p;
+    }
+    out[n] = '\0';
+    *pcur = p;
+    return true;
+}
+
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdShow) {
+    (void)hPrev;
+    (void)lpCmdLine;
+
+    InitCommonControls();
+
+    /* Default initial dir: directory containing ZuLauncher.exe (unless --dir provided) */
+    char self_path[MAX_PATH] = { 0 };
+    GetModuleFileNameA(NULL, self_path, sizeof(self_path));
+    char self_dir[MAX_PATH] = { 0 };
+    zl_path_dirname(self_path, self_dir, sizeof(self_dir));
+
+    char cli_dir[ZL_PATH_MAX] = { 0 };
+    char cli_validate[ZL_PATH_MAX] = { 0 };
+    char cli_shot[ZL_PATH_MAX] = { 0 };
+    const char *cmd_cur = GetCommandLineA();
+    char tok[ZL_PATH_MAX] = { 0 };
+    /* Skip executable token */
+    next_cli_token(&cmd_cur, tok, sizeof(tok));
+    while (next_cli_token(&cmd_cur, tok, sizeof(tok))) {
+        if (zl_stricmp(tok, "--dir") == 0) {
+            next_cli_token(&cmd_cur, cli_dir, sizeof(cli_dir));
+        } else if (zl_stricmp(tok, "--validate") == 0) {
+            next_cli_token(&cmd_cur, cli_validate, sizeof(cli_validate));
+        } else if (zl_stricmp(tok, "--screenshot") == 0) {
+            next_cli_token(&cmd_cur, cli_shot, sizeof(cli_shot));
+        }
+    }
+
+    if (cli_validate[0]) {
+        ZlValidationReport r;
+        zl_validate_zuma_dir(cli_validate, &r);
+        printf("state=%s edition=%s exe=%s missing=%d\n",
+               zl_state_label(r.state), r.edition_name, r.exe_name, r.missing_count);
+        return (r.state == ZL_STATE_INVALID) ? 1 : 0;
+    }
+
+    HDC scr = GetDC(NULL);
+    g_app.measure_dc = CreateCompatibleDC(scr);
+    ReleaseDC(NULL, scr);
+    init_fonts();
+
+    uint32_t mem_sz = Clay_MinMemorySize();
+    g_app.clay_mem = (uint8_t *)calloc(1, mem_sz);
+    Clay_Arena arena = Clay_CreateArenaWithCapacityAndMemory(mem_sz, g_app.clay_mem);
+    Clay_Initialize(arena, (Clay_Dimensions){ 840.0f, 600.0f }, (Clay_ErrorHandler){ handle_clay_err, NULL });
+    Clay_SetMeasureTextFunction(measure_clay_text, NULL);
+
+    zl_ui_init(&g_app.ui, cli_dir[0] ? cli_dir : self_dir);
+
+    if (cli_shot[0]) {
+        render_clay_to_dib(840, 600, false);
+        save_dib_to_bmp(cli_shot, 840, 600, g_app.mem_bits);
+        return 0;
+    }
+
+    WNDCLASSA wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.hIcon = LoadIconA(hInst, MAKEINTRESOURCEA(101));
+    wc.lpszClassName = "ZuLauncherWnd";
+    wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+    RegisterClassA(&wc);
+
+    HWND hwnd = CreateWindowExA(
+        0, "ZuLauncherWnd", "ZuLauncher " ZL_VERSION_STR,
+        WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT, CW_USEDEFAULT, 860, 630,
+        NULL, NULL, hInst, NULL
+    );
+    ShowWindow(hwnd, nCmdShow);
+    UpdateWindow(hwnd);
+
+    MSG msg;
+    while (GetMessageA(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }
+    return (int)msg.wParam;
+}

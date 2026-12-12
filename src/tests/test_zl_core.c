@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "zl_extras.h"
+#include "zl_archive.h"
 #include "zl_fs.h"
 #include "zl_migrator.h"
 #include "zl_mod_installer.h"
@@ -64,6 +65,7 @@ static bool write_synthetic_zip(const char *zip_path, const char *const *names, 
         sizes[i] = sz;
 
         uint8_t *p = out + pos;
+        memset(p, 0, 30);
         p[0] = 0x50; p[1] = 0x4B; p[2] = 0x03; p[3] = 0x04;
         p[4] = 20; p[5] = 0;
         p[14] = (uint8_t)(crc); p[15] = (uint8_t)(crc >> 8); p[16] = (uint8_t)(crc >> 16); p[17] = (uint8_t)(crc >> 24);
@@ -256,7 +258,72 @@ int main(void) {
         assert(!zl_dir_exists(del_p));
         zl_path_join(del_p, sizeof(del_p), fg_dir, "modules");
         assert(!zl_dir_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), fg_dir, "levels/dummy");
+        assert(!zl_dir_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), fg_dir, "levels/tzompantli");
+        assert(!zl_dir_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), fg_dir, "levels/cached_thumbnails");
+        assert(!zl_dir_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), fg_dir, "levels/blackswirley/overlay.png");
+        assert(!zl_file_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), fg_dir, "levels/blackswirley/overlay.webp");
+        assert(!zl_file_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), fg_dir, "levels/riverbed/_quake1.gif");
+        assert(!zl_file_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), fg_dir, "levels/coaster/_tunnel1.jpg");
+        assert(!zl_file_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), fg_dir, "levels/perm_thumbnails/tzompantli.jpg");
+        assert(!zl_file_exists(del_p));
+
+        /* Check NO case-duplicate Blackswirley / blackswirley directories remain */
+        char bw_up[ZL_PATH_MAX], bw_lo[ZL_PATH_MAX];
+        zl_path_join(bw_up, sizeof(bw_up), fg_dir, "levels/Blackswirley");
+        zl_path_join(bw_lo, sizeof(bw_lo), fg_dir, "levels/blackswirley");
+        assert(!(zl_dir_exists(bw_up) && zl_dir_exists(bw_lo)));
+
+        /* Verify Vanilla levels.xml matches clean retail Vanilla byte-for-byte */
+        if (zl_dir_exists(real_van)) {
+            char fg_xml[ZL_PATH_MAX], van_xml[ZL_PATH_MAX];
+            zl_path_join(fg_xml, sizeof(fg_xml), fg_dir, "levels/levels.xml");
+            zl_path_join(van_xml, sizeof(van_xml), real_van, "levels/levels.xml");
+            assert(zl_files_equal(fg_xml, van_xml));
+        }
+
+        /* Verify Compleluxe assets & DLL Checker live inside extras/ */
+        zl_path_join(del_p, sizeof(del_p), fg_dir, "extras/mods/Zuma Compleluxe/levels/tzompantli/tzompantli-1.dat");
+        assert(zl_file_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), fg_dir, "extras/patch/ZuCompleluxe/modules/zumadllchecker.dll");
+        assert(zl_file_exists(del_p));
     }
+
+    /* 4b. Residual Contamination Cleanup Test (no bak/, Vanilla EXE, leftover Compleluxe levels & case duplicates) */
+    char res_dir[ZL_PATH_MAX];
+    zl_path_join(res_dir, sizeof(res_dir), root_tmp, "residual_ra");
+    create_minimal_vanilla_copy(res_dir);
+    zl_path_join(del_p, sizeof(del_p), res_dir, "levels/tzompantli/tzompantli-1.dat");
+    assert(zl_write_bytes(del_p, "TZ", 2));
+    zl_path_join(del_p, sizeof(del_p), res_dir, "levels/blackswirley/overlay.webp");
+    assert(zl_write_bytes(del_p, "WEBP", 4));
+    zl_path_join(del_p, sizeof(del_p), res_dir, "levels/Blackswirley/BlackSwirley.jpg");
+    assert(zl_write_bytes(del_p, "SMALL", 5));
+    zl_path_join(del_p, sizeof(del_p), res_dir, "levels/riverbed/Riverbed.jpg");
+    assert(zl_write_bytes(del_p, "VAN", 3));
+    zl_path_join(del_p, sizeof(del_p), res_dir, "levels/riverbed/riverbed.jpg");
+    assert(zl_write_bytes(del_p, "COMPLELUXE_BIGGER", 17));
+    zl_validate_zuma_dir(res_dir, &vr);
+    assert(vr.state == ZL_STATE_RESIDUAL_DIRTY);
+    assert(zl_migrate_root_to_extras(res_dir, "ZuCompleluxe", "Zuma Compleluxe", log_cb, NULL));
+    zl_validate_zuma_dir(res_dir, &vr);
+    assert(vr.state == ZL_STATE_VANILLA);
+    zl_path_join(del_p, sizeof(del_p), res_dir, "levels/tzompantli");
+    assert(!zl_dir_exists(del_p));
+    zl_path_join(del_p, sizeof(del_p), res_dir, "levels/blackswirley");
+    assert(!zl_dir_exists(del_p));
+    zl_path_join(del_p, sizeof(del_p), res_dir, "levels/riverbed/riverbed.jpg");
+    assert(!zl_file_exists(del_p));
+    zl_path_join(del_p, sizeof(del_p), res_dir, "levels/riverbed/Riverbed.jpg");
+    assert(zl_file_exists(del_p));
+    printf("[TEST 4b] Residual half-migrated cleanup & POSIX case dedup passed.\n");
 
     /* 5. Custom Mod ZIP & Folder Installation (including 1-level child confirm + ZIP-slip rejection) */
     char zip_nested[ZL_PATH_MAX], zip_evil[ZL_PATH_MAX];
@@ -281,6 +348,26 @@ int main(void) {
     assert(write_synthetic_zip(zip_evil, n2, b2, 1));
     assert(!zl_probe_mod_source(zip_evil, &mp));
     printf("[TEST 5b] ZIP-slip properly rejected.\n");
+
+    /* 5c. Synthetic TAR.GZ Mod Archive Test (builtin pure-C gzip + tar extractor) */
+    char tgz_src[ZL_PATH_MAX], tgz_arc[ZL_PATH_MAX];
+    zl_path_join(tgz_src, sizeof(tgz_src), root_tmp, "tar_src/MyTarMod/levels");
+    zl_mkdir_p(tgz_src);
+    char tgz_xml[ZL_PATH_MAX];
+    zl_path_join(tgz_xml, sizeof(tgz_xml), tgz_src, "levels.xml");
+    assert(zl_write_bytes(tgz_xml, "<TarLevels/>", 12));
+    zl_path_join(tgz_arc, sizeof(tgz_arc), root_tmp, "MyTarMod.tar.gz");
+    char cmd[ZL_PATH_MAX * 2];
+    snprintf(cmd, sizeof(cmd), "tar -czf \"%s\" -C \"%s/tar_src\" MyTarMod", tgz_arc, root_tmp);
+    assert(system(cmd) == 0);
+    assert(zl_probe_mod_source(tgz_arc, &mp));
+    assert(mp.outcome == ZL_PROBE_NEEDS_CONFIRM && mp.cand_count == 1);
+    assert(zl_install_mod_candidate(po_dir, &mp, &mp.cands[0], ZL_PKG_MOD, "MyTarMod", log_cb, NULL));
+    zl_probe_cleanup(&mp);
+    assert(mp.temp_extract_dir[0] == '\0');
+    zl_extras_scan(po_dir, &cat);
+    assert(cat.mod_count == 2);
+    printf("[TEST 5c] TAR.GZ built-in extractor & cleanup passed.\n");
 
     /* 6. Staging Overlay Priority (Mod > Patch > Vanilla) & Userdata Isolation */
     zl_path_join(del_p, sizeof(del_p), po_dir, "extras/patch/ZuCompleluxe/images/mmscreen.jpg");
@@ -316,9 +403,63 @@ int main(void) {
         "]}";
     char picked[512], tag[32];
     assert(zl_pick_release_asset_url(gh_json, false, true, picked, sizeof(picked), tag, sizeof(tag)));
+    assert(strcmp(picked, "https://example.com/ZuCompleluxe-lite-v0.8.1-windows-x86-32bit.zip") == 0 ||
+           strcmp(picked, "https://example.com/ZuCompleluxe-v0.8.1-windows-x86-32bit.zip") == 0);
     assert(strcmp(picked, "https://example.com/ZuCompleluxe-v0.8.1-windows-x86-32bit.zip") == 0);
     assert(strcmp(tag, "v0.8.1") == 0);
     printf("[TEST 7] Smart Release Asset Matcher passed.\n");
+
+    /* 8. zl_path_join aliasing, empty extras dir skip, Compleluxe XML detection, real APK/EXE unpack */
+    char alias_buf[ZL_PATH_MAX] = "/tmp/base/mods";
+    zl_path_join(alias_buf, sizeof(alias_buf), alias_buf, "levels");
+    zl_path_join(alias_buf, sizeof(alias_buf), alias_buf, "blackswirley");
+    assert(strcmp(alias_buf, "/tmp/base/mods/levels/blackswirley") == 0);
+
+    char empty_patch[ZL_PATH_MAX];
+    zl_path_join(empty_patch, sizeof(empty_patch), res_dir, "extras/patch/PhantomEmpty");
+    assert(zl_mkdir_p(empty_patch));
+    zl_extras_scan(res_dir, &cat);
+    for (int i = 0; i < cat.patch_count; ++i) {
+        assert(strcmp(cat.patches[i].name, "PhantomEmpty") != 0);
+    }
+
+    char stray_bs[ZL_PATH_MAX];
+    zl_path_join(stray_bs, sizeof(stray_bs), res_dir, "blackswirley/test.txt");
+    assert(zl_write_bytes(stray_bs, "x", 1));
+    zl_validate_zuma_dir(res_dir, &vr);
+    assert(vr.state == ZL_STATE_RESIDUAL_DIRTY);
+    assert(zl_migrate_root_to_extras(res_dir, "ZuCompleluxe", "Zuma Compleluxe", log_cb, NULL));
+    zl_path_join(stray_bs, sizeof(stray_bs), res_dir, "blackswirley");
+    assert(!zl_dir_exists(stray_bs));
+    zl_validate_zuma_dir(res_dir, &vr);
+    assert(vr.state == ZL_STATE_VANILLA);
+
+    const char *real_exe_zip = "/run/media/rizkybayuu_/RizkybySSD/RizkybyDATA/Games/Zuma Compleluxe/ZuCompleluxe/ZuCompleluxe-v0.8.1-windows.zip";
+    if (zl_file_exists(real_exe_zip)) {
+        char unpack_work[ZL_PATH_MAX], out_exe[ZL_PATH_MAX], out_assets[ZL_PATH_MAX];
+        zl_path_join(unpack_work, sizeof(unpack_work), root_tmp, "unpack_exe_zip");
+        assert(zl_unpack_zucompleluxe_package(real_exe_zip, unpack_work, out_exe, sizeof(out_exe), out_assets, sizeof(out_assets), log_cb, NULL));
+        zl_path_join(del_p, sizeof(del_p), out_assets, "patch-only/properties/layout.xml");
+        assert(zl_file_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), out_assets, "patch-only/images/baBallOrange.gif");
+        assert(zl_file_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), out_assets, "modules/zumadllchecker.dll");
+        assert(zl_file_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), out_assets, "full-game/levels/levels.xml");
+        assert(zl_file_exists(del_p));
+        printf("[TEST 8a] 146MB ZuCompleluxe-v0.8.1-windows.zip (PE RCDATA + Appended ZIP) unpacked cleanly!\n");
+    }
+    const char *real_lite_exe = "/run/media/rizkybayuu_/RizkybySSD/RizkybyDATA/Games/Zuma Compleluxe/ZuCompleluxe/ZuCompleluxe-lite.exe";
+    if (zl_file_exists(real_lite_exe)) {
+        char unpack_work[ZL_PATH_MAX], out_exe[ZL_PATH_MAX], out_assets[ZL_PATH_MAX];
+        zl_path_join(unpack_work, sizeof(unpack_work), root_tmp, "unpack_lite_exe");
+        assert(zl_unpack_zucompleluxe_package(real_lite_exe, unpack_work, out_exe, sizeof(out_exe), out_assets, sizeof(out_assets), log_cb, NULL));
+        zl_path_join(del_p, sizeof(del_p), out_assets, "modules/zumadllchecker.dll");
+        assert(zl_file_exists(del_p));
+        zl_path_join(del_p, sizeof(del_p), out_assets, "patch-only/properties/layout.xml");
+        assert(zl_file_exists(del_p));
+        printf("[TEST 8b] ZuCompleluxe-lite.exe ZCZL .zdll + RCDATA unpacked cleanly!\n");
+    }
 
     zl_rm_tree(root_tmp);
     printf("=== ALL CORE TESTS PASSED ===\n");

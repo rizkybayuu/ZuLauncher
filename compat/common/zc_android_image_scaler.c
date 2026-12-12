@@ -12,6 +12,12 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#define zc_sc_mkdir(d) _mkdir(d)
+#else
+#define zc_sc_mkdir(d) mkdir((d), 0775)
+#endif
 #include <gif_lib.h>
 #include <jpeglib.h>
 #include <png.h>
@@ -32,13 +38,16 @@ static bool ensure_dir_recursive(const char *dir_path) {
     char tmp[SC_MAX_PATH];
     snprintf(tmp, sizeof(tmp), "%s", dir_path);
     for (char *p = tmp + 1; *p; ++p) {
-        if (*p == '/') {
+        if (*p == '/' || *p == '\\') {
+            char oldc = *p;
             *p = '\0';
-            mkdir(tmp, 0775);
-            *p = '/';
+            if (!(strlen(tmp) == 2 && tmp[1] == ':')) {
+                zc_sc_mkdir(tmp);
+            }
+            *p = oldc;
         }
     }
-    mkdir(tmp, 0775);
+    zc_sc_mkdir(tmp);
     struct stat st;
     return (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode));
 }
@@ -1336,6 +1345,44 @@ static bool generate_single_gif_palette_shift(const char *src_file, const char *
     fclose(fo);
     free(buf);
     return ok;
+}
+
+bool zc_android_generate_legacy_balls(const char *target_dir, const bool *comp_checked, zc_android_scaler_log_fn logger) {
+    if (!target_dir) return false;
+    char img_dir[SC_MAX_PATH];
+    snprintf(img_dir, sizeof(img_dir), "%s/images", target_dir);
+
+    static const struct {
+        const char *dst_col;
+        const char *src_col;
+        int comp_idx;
+    } pairs[6] = {
+        { "Orange", "Blue",   18 },
+        { "Navy",   "Yellow", 17 },
+        { "Cyan",   "Red",    16 },
+        { "Black",  "Green",  14 },
+        { "Cream",  "White",  15 },
+        { "Brown",  "Black", 124 }
+    };
+
+    int count = 0;
+    for (int p = 0; p < 6; ++p) {
+        if (pairs[p].comp_idx >= 0 && comp_checked && !comp_checked[pairs[p].comp_idx]) continue;
+        char req_src[64], src_path[SC_MAX_PATH], dst_path[SC_MAX_PATH], tbl_name[128];
+        snprintf(req_src, sizeof(req_src), "baBall%s.gif", pairs[p].src_col);
+        if (!resolve_ci_file(img_dir, req_src, src_path, sizeof(src_path))) continue;
+        snprintf(dst_path, sizeof(dst_path), "%s/baBall%s.gif", img_dir, pairs[p].dst_col);
+        snprintf(tbl_name, sizeof(tbl_name), "baBall_%s_to_%s", pairs[p].src_col, pairs[p].dst_col);
+        if (generate_single_gif_palette_shift(src_path, dst_path, tbl_name, pairs[p].dst_col, true, false, false)) {
+            count++;
+        }
+    }
+    if (logger) {
+        char buf[192];
+        snprintf(buf, sizeof(buf), "  [OK] Generated %d legacy algorithmic ball sprite(s) in images/", count);
+        logger(buf);
+    }
+    return count > 0;
 }
 
 bool zc_android_generate_powerups(const char *target_dir, const bool *comp_checked, zc_android_scaler_log_fn logger) {

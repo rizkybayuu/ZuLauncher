@@ -101,6 +101,7 @@ target_link_libraries(zulauncher-runner PRIVATE
 add_executable(zulauncher-gui
     "${ZL_REPO_ROOT}/src/core/zl_fs.c"
     "${ZL_REPO_ROOT}/src/core/zl_zip.c"
+    "${ZL_REPO_ROOT}/src/core/zl_archive.c"
     "${ZL_REPO_ROOT}/src/core/zl_validator.c"
     "${ZL_REPO_ROOT}/src/core/zl_extras.c"
     "${ZL_REPO_ROOT}/src/core/zl_migrator.c"

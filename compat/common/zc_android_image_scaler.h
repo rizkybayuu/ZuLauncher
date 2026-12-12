@@ -14,6 +14,7 @@ bool zc_android_generate_procedural_retail_assets(const char *target_dir, const 
 bool zc_android_generate_dialog_button_locked(const char *target_dir, zc_android_scaler_log_fn logger);
 bool zc_android_generate_advtemple5_tut(const char *target_dir, zc_android_scaler_log_fn logger);
 bool zc_android_generate_badotz_extra(const char *target_dir, zc_android_scaler_log_fn logger);
+bool zc_android_generate_legacy_balls(const char *target_dir, const bool *comp_checked, zc_android_scaler_log_fn logger);
 bool zc_android_generate_powerups(const char *target_dir, const bool *comp_checked, zc_android_scaler_log_fn logger);
 
 /* Generates <target_dir>/properties/resources_extra.xml from resources.xml */

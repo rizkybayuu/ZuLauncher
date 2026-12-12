@@ -258,6 +258,42 @@ static void render_clay_to_dib(int w, int h, bool pointer_pressed_this_frame) {
                 SelectObject(g_app.mem_dc, old_f);
                 break;
             }
+            case CLAY_RENDER_COMMAND_TYPE_CUSTOM: {
+                Clay_CustomRenderData *cd = &cmd->renderData.custom;
+                uintptr_t tag = (uintptr_t)cd->customData;
+                float bw = (float)(rc.right - rc.left);
+                float bh = (float)(rc.bottom - rc.top);
+                if (tag == 7 || tag == 10 || tag == 17 || tag == 18) {
+                    int cx = (rc.left + rc.right) / 2;
+                    int cy = (rc.top + rc.bottom) / 2;
+                    POINT pts[3] = { { cx - 4, cy - 2 }, { cx + 4, cy - 2 }, { cx, cy + 3 } };
+                    COLORREF cc = (tag == 17) ? RGB(255, 255, 255) : (tag == 18) ? RGB(0, 0, 0) : (tag == 10) ? RGB(85, 92, 105) : RGB(160, 168, 182);
+                    HBRUSH br = CreateSolidBrush(cc);
+                    HPEN pn = CreatePen(PS_SOLID, 1, cc);
+                    HBRUSH ob = (HBRUSH)SelectObject(g_app.mem_dc, br);
+                    HPEN op = (HPEN)SelectObject(g_app.mem_dc, pn);
+                    Polygon(g_app.mem_dc, pts, 3);
+                    SelectObject(g_app.mem_dc, ob);
+                    SelectObject(g_app.mem_dc, op);
+                    DeleteObject(br);
+                    DeleteObject(pn);
+                } else if (tag == 1 || tag == 8 || tag == 9 || tag == 11 || tag == 12) {
+                    COLORREF cc = (tag == 11) ? RGB(90, 205, 255) : (tag == 12) ? RGB(0, 102, 204)
+                                : (tag == 8) ? RGB(110, 120, 136) : (tag == 9) ? RGB(150, 158, 170)
+                                : RGB(255, 255, 255);
+                    HPEN pn = CreatePen(PS_SOLID, 2, cc);
+                    HPEN op = (HPEN)SelectObject(g_app.mem_dc, pn);
+                    int x1 = rc.left + (int)(bw * 0.22f), y1 = rc.top + (int)(bh * 0.54f);
+                    int x2 = rc.left + (int)(bw * 0.43f), y2 = rc.top + (int)(bh * 0.76f);
+                    int x3 = rc.left + (int)(bw * 0.80f), y3 = rc.top + (int)(bh * 0.26f);
+                    MoveToEx(g_app.mem_dc, x1, y1, NULL);
+                    LineTo(g_app.mem_dc, x2, y2);
+                    LineTo(g_app.mem_dc, x3, y3);
+                    SelectObject(g_app.mem_dc, op);
+                    DeleteObject(pn);
+                }
+                break;
+            }
             case CLAY_RENDER_COMMAND_TYPE_SCISSOR_START: {
                 if (clip_depth < ZL_CLIP_STACK_MAX) {
                     clip_stack[clip_depth++] = SaveDC(g_app.mem_dc);
@@ -371,27 +407,8 @@ static bool win_spawn_and_wait(const char *exe_path, const char *params, const c
 
 static bool win_run_zc_patcher(const char *pkg_or_exe_path, const char *assets_dir, const char *stage_dir,
                                const ZlZcInstallOpts *opts, zl_log_fn logger, void *log_ctx) {
-    if (!pkg_or_exe_path || !pkg_or_exe_path[0]) {
-        return zl_win_inproc_patch_stage(assets_dir, stage_dir, opts, logger, log_ctx);
-    }
-    size_t plen = strlen(pkg_or_exe_path);
-    if (plen < 4 || zl_stricmp(pkg_or_exe_path + plen - 4, ".exe") != 0) {
-        return zl_win_inproc_patch_stage(assets_dir, stage_dir, opts, logger, log_ctx);
-    }
-    char params[2048];
-    snprintf(params, sizeof(params),
-             "--non-interactive %s --dir \"%s\" --res %dx%d",
-             (opts->full_game && !opts->is_lite) ? "--full-game" : "--patch-only",
-             stage_dir,
-             opts->target_w > 0 ? opts->target_w : 1200,
-             opts->target_h > 0 ? opts->target_h : 675);
-
-    DWORD exit_code = 1;
-    if (!win_spawn_and_wait(pkg_or_exe_path, params, stage_dir, &exit_code)) {
-        if (logger) logger("[ERROR] Failed launching ZuCompleluxe patcher process.", log_ctx);
-        return false;
-    }
-    return exit_code == 0;
+    (void)pkg_or_exe_path;
+    return zl_win_inproc_patch_stage(assets_dir, stage_dir, opts, logger, log_ctx);
 }
 
 typedef enum {
@@ -460,26 +477,20 @@ static void process_pending_ui_action(HWND hwnd) {
                 zl_ui_set_game_dir(&g_app.ui, picked);
             }
             break;
-        case ZL_ACTION_PICK_MOD_ZIP:
-            if (pick_file_dialog(hwnd, "ZIP Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0", "Select Mod/Patch ZIP", picked, sizeof(picked))) {
+        case ZL_ACTION_PICK_MOD_ARCHIVE:
+            if (pick_file_dialog(hwnd,
+                                 "Mod/Patch Archives (*.zip;*.rar;*.7z;*.tar;*.tar.gz;*.tgz;*.tar.xz;*.tar.bz2)\0*.zip;*.rar;*.7z;*.tar;*.tgz;*.txz;*.tbz2;*.gz;*.xz;*.bz2;*.zst\0All Files (*.*)\0*.*\0",
+                                 "Select Mod or Patch Archive", picked, sizeof(picked))) {
                 zl_ui_begin_mod_source(&g_app.ui, picked);
             }
             break;
         case ZL_ACTION_PICK_MOD_DIR:
-            if (pick_folder_dialog(hwnd, "Select Mod Folder", g_app.ui.game_root, picked, sizeof(picked))) {
+            if (pick_folder_dialog(hwnd, "Select Mod or Patch Folder", g_app.ui.game_root, picked, sizeof(picked))) {
                 zl_ui_begin_mod_source(&g_app.ui, picked);
-            }
-            break;
-        case ZL_ACTION_PICK_PATCH_DIR:
-            if (pick_folder_dialog(hwnd, "Select Custom Patch Folder", g_app.ui.game_root, picked, sizeof(picked))) {
-                zl_ui_begin_mod_source(&g_app.ui, picked);
-                if (g_app.ui.modal == ZL_MODAL_MOD_CONFIRM) {
-                    g_app.ui.mod_kind_override = ZL_PKG_PATCH;
-                }
             }
             break;
         case ZL_ACTION_PICK_ZC_LOCAL_FILE:
-            if (pick_file_dialog(hwnd, "ZuCompleluxe Archive/EXE (*.zip;*.exe)\0*.zip;*.exe\0All Files (*.*)\0*.*\0", "Select ZuCompleluxe Package", picked, sizeof(picked))) {
+            if (pick_file_dialog(hwnd, "ZuCompleluxe Packages (*.apk;*.zip;*.exe;*.tar.gz;*.tgz)\0*.apk;*.zip;*.exe;*.tar.gz;*.tgz;*.gz\0All Files (*.*)\0*.*\0", "Select ZuCompleluxe Package", picked, sizeof(picked))) {
                 g_app.ui.zc_opts.from_local_file = true;
                 snprintf(g_app.ui.zc_opts.local_pkg_path, sizeof(g_app.ui.zc_opts.local_pkg_path), "%s", picked);
             }
@@ -510,12 +521,34 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     switch (msg) {
         case WM_CREATE: {
             g_app.hwnd = hwnd;
+            DragAcceptFiles(hwnd, TRUE);
             HICON hIcon = LoadIconA(GetModuleHandleA(NULL), MAKEINTRESOURCEA(101));
             if (hIcon) {
                 SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)hIcon);
                 SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIcon);
             }
             update_titlebar_theme(hwnd, g_app.ui.cfg.theme == 0);
+            return 0;
+        }
+        case WM_DROPFILES: {
+            HDROP hDrop = (HDROP)wParam;
+            char drop_path[ZL_PATH_MAX] = { 0 };
+            if (DragQueryFileA(hDrop, 0, drop_path, (UINT)sizeof(drop_path)) > 0 && !g_app.ui.busy) {
+                if (zl_dir_exists(drop_path)) {
+                    ZlValidationReport vr;
+                    zl_validate_zuma_dir(drop_path, &vr);
+                    if (vr.state != ZL_STATE_INVALID) {
+                        zl_ui_set_game_dir(&g_app.ui, drop_path);
+                    } else {
+                        zl_ui_begin_mod_source(&g_app.ui, drop_path);
+                    }
+                } else {
+                    zl_ui_begin_mod_source(&g_app.ui, drop_path);
+                }
+                g_app.dirty = true;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            DragFinish(hDrop);
             return 0;
         }
         case WM_SIZE:

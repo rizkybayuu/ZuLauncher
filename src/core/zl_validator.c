@@ -24,6 +24,7 @@ static uint32_t rd32(const uint8_t *p) {
 const char *zl_state_label(ZlFolderState st) {
     switch (st) {
         case ZL_STATE_VANILLA:        return "Vanilla Ready";
+        case ZL_STATE_RESIDUAL_DIRTY: return "Unclean Root (Residual Mod/Patch Files)";
         case ZL_STATE_PATCHED_ONLY:   return "Patched (Patch-Only in Root)";
         case ZL_STATE_PATCHED_FULL:   return "Patched (Zuma Compleluxe Full in Root)";
         case ZL_STATE_MISSING_ASSETS: return "Missing Vanilla Assets";
@@ -58,7 +59,8 @@ static bool scan_pe_buf(const uint8_t *buf, size_t len, bool *out_patched, bool 
     for (uint16_t i = 0; i < num_sec; ++i) {
         if (sec_off + (i + 1u) * 40u > len) break;
         const char *sname = (const char *)(buf + sec_off + i * 40u);
-        if (memcmp(sname, ".zdata", 6) == 0 || memcmp(sname, ".zldr", 5) == 0) {
+        if (memcmp(sname, ".zdata", 6) == 0 || memcmp(sname, ".zldr", 5) == 0 ||
+            memcmp(sname, ".zres", 5) == 0  || memcmp(sname, ".zabi", 5) == 0) {
             if (out_patched) *out_patched = true;
         }
         if (memcmp(sname, "UPX0", 4) == 0 || memcmp(sname, "UPX1", 4) == 0 || memcmp(sname, "UPX!", 4) == 0) {
@@ -278,6 +280,226 @@ static bool has_asset(const char *root, const ZlPakNames *pn, const char *rel) {
     return pak_has_entry(pn, rel);
 }
 
+static bool has_ci_ext_val(const char *s, const char *ext) {
+    size_t sl = strlen(s), el = strlen(ext);
+    return sl >= el && zl_stricmp(s + sl - el, ext) == 0;
+}
+
+#ifndef _WIN32
+static bool dir_has_ci_duplicates(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    char *names[256];
+    int n = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && n < 256) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        names[n++] = strdup(de->d_name);
+    }
+    closedir(d);
+    bool dup = false;
+    for (int i = 0; i < n && !dup; ++i) {
+        for (int j = i + 1; j < n; ++j) {
+            if (zl_stricmp(names[i], names[j]) == 0) {
+                dup = true;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < n; ++i) free(names[i]);
+    return dup;
+}
+#endif
+
+static bool ci_contains_val(const char *hay, size_t hay_len, const char *needle) {
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nl = strlen(needle);
+    if (nl > hay_len) return false;
+    for (size_t i = 0; i + nl <= hay_len; ++i) {
+        size_t j = 0;
+        while (j < nl && tolower((unsigned char)hay[i + j]) == tolower((unsigned char)needle[j])) j++;
+        if (j == nl) return true;
+    }
+    return false;
+}
+
+static bool file_contains_any_ci(const char *path, size_t max_bytes, const char *const *needles, int count) {
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    if (!zl_read_file_alloc(path, &buf, &len, max_bytes) || !buf) {
+        /* Fallback for files > max_bytes: read first chunk only */
+        FILE *f = fopen(path, "rb");
+        if (!f) return false;
+        buf = (uint8_t *)malloc(max_bytes);
+        if (!buf) { fclose(f); return false; }
+        len = fread(buf, 1, max_bytes, f);
+        fclose(f);
+    }
+    bool hit = false;
+    for (int i = 0; i < count; ++i) {
+        if (ci_contains_val((const char *)buf, len, needles[i])) {
+            hit = true;
+            break;
+        }
+    }
+    free(buf);
+    return hit;
+}
+
+static bool levels_xml_is_compleluxe(const char *levels_xml_path) {
+    static const char *const kMarkers[] = {
+        "<Variant", "tzompantli", "colorramp=", "opacity=", "blend="
+    };
+    return file_contains_any_ci(levels_xml_path, 131072u, kMarkers, (int)(sizeof(kMarkers) / sizeof(kMarkers[0])));
+}
+
+bool zl_mod_requires_zucompleluxe(const char *mod_dir) {
+    if (!mod_dir || !mod_dir[0]) return false;
+    char lxp[ZL_PATH_MAX];
+    if (zl_resolve_ci_file(mod_dir, "levels/levels.xml", lxp, sizeof(lxp))) {
+        if (levels_xml_is_compleluxe(lxp)) return true;
+    }
+    char ov[ZL_PATH_MAX];
+    if (zl_resolve_ci_file(mod_dir, "properties/overlay.xml", ov, sizeof(ov)) ||
+        zl_resolve_ci_file(mod_dir, "properties/transitions.xml", ov, sizeof(ov)) ||
+        zl_resolve_ci_file(mod_dir, "levels/blackswirley/overlay.webp", ov, sizeof(ov))) {
+        return true;
+    }
+    return false;
+}
+
+static bool dir_has_any_dll(const char *mod_dir) {
+    if (!mod_dir || !zl_dir_exists(mod_dir)) return false;
+    bool found = false;
+#ifdef _WIN32
+    char pat[ZL_PATH_MAX];
+    zl_path_join(pat, sizeof(pat), mod_dir, "*.dll");
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) { found = true; break; }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(mod_dir);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            if (has_ci_ext_val(de->d_name, ".dll")) { found = true; break; }
+        }
+        closedir(d);
+    }
+#endif
+    return found;
+}
+
+static bool dir_is_nonempty(const char *dir) {
+    if (!dir || !zl_dir_exists(dir)) return false;
+    bool nonempty = false;
+#ifdef _WIN32
+    char pat[ZL_PATH_MAX];
+    zl_path_join(pat, sizeof(pat), dir, "*");
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") != 0 && strcmp(fd.cFileName, "..") != 0) {
+                nonempty = true;
+                break;
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(dir);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0) {
+                nonempty = true;
+                break;
+            }
+        }
+        closedir(d);
+    }
+#endif
+    return nonempty;
+}
+
+static bool is_vanilla_level_dir_val(const char *name) {
+    static const char *const kVanillaLevels[] = {
+        "blackswirley", "claw", "coaster", "groovefest", "inversespiral",
+        "longrange", "loopy", "overunder", "riverbed", "serpents",
+        "snakepit", "space", "spaceinvaders", "spiral", "squaresville",
+        "targetglyph", "tiltspiral", "triangle", "tripleblackswirley", "tripleserpent",
+        "triplesnakepit", "tunnellevel", "turnaround", "underover", "warshak"
+    };
+    if (!name || !name[0]) return false;
+    for (size_t i = 0; i < sizeof(kVanillaLevels) / sizeof(kVanillaLevels[0]); ++i) {
+        if (zl_stricmp(name, kVanillaLevels[i]) == 0) return true;
+    }
+    return false;
+}
+
+static int check_levels_leftover_cb(const ZlWalkEntry *ent, void *ctx) {
+    bool *found = (bool *)ctx;
+    if (*found) return 1;
+    if (ent->is_dir) {
+        if (strchr(ent->rel_path, '/') == NULL) {
+            if (!is_vanilla_level_dir_val(ent->rel_path) &&
+                zl_stricmp(ent->rel_path, "perm_thumbnails") != 0 &&
+                zl_stricmp(ent->rel_path, "cached_thumbnails") != 0) {
+                *found = true;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    const char *leaf = zl_path_basename(ent->rel_path);
+    if (has_ci_ext_val(leaf, ".webp") || zl_stricmp(leaf, "overlay.png") == 0) {
+        *found = true;
+        return 1;
+    }
+    return 0;
+}
+
+static bool has_root_compleluxe_leftovers(const char *root_dir) {
+    char tmp[ZL_PATH_MAX];
+    if (zl_resolve_ci_file(root_dir, "properties/overlay.xml", tmp, sizeof(tmp)) ||
+        zl_resolve_ci_file(root_dir, "properties/transitions.xml", tmp, sizeof(tmp)) ||
+        zl_resolve_ci_file(root_dir, "levels/levels_zcplx.xml", tmp, sizeof(tmp)) ||
+        zl_resolve_ci_dir(root_dir, "blackswirley", tmp, sizeof(tmp))) {
+        return true;
+    }
+    char levels_dir[ZL_PATH_MAX];
+    if (!zl_resolve_ci_dir(root_dir, "levels", levels_dir, sizeof(levels_dir))) {
+        return false;
+    }
+    bool found = false;
+    zl_walk_dir(levels_dir, check_levels_leftover_cb, &found);
+    if (found) return true;
+#ifndef _WIN32
+    if (dir_has_ci_duplicates(levels_dir)) return true;
+    DIR *ld = opendir(levels_dir);
+    if (ld) {
+        struct dirent *de;
+        while ((de = readdir(ld)) != NULL && !found) {
+            if (de->d_name[0] == '.') continue;
+            char sub[ZL_PATH_MAX];
+            zl_path_join(sub, sizeof(sub), levels_dir, de->d_name);
+            if (zl_dir_exists(sub) && dir_has_ci_duplicates(sub)) {
+                found = true;
+            }
+        }
+        closedir(ld);
+    }
+#endif
+    return found;
+}
+
 void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
@@ -350,16 +572,31 @@ void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out) {
     }
 
     /* Inspect edition markers */
+    char partner_path[ZL_PATH_MAX] = { 0 };
+    zl_resolve_ci_file(out->root_dir, "properties/partner.xml", partner_path, sizeof(partner_path));
+    if (!partner_path[0] && bak_root[0]) {
+        zl_resolve_ci_file(bak_root, "properties/partner.xml", partner_path, sizeof(partner_path));
+    }
+
+    static const char *const kRealMarkers[] = { "real.com", "realone", "realarcade" };
+    static const char *const kPopcapMarkers[] = { "popcap.com" };
+    static const char *const kGhMarkers[] = { "gamehouse.com" };
+
     if (out->is_steam_container ||
         zl_stricmp(out->exe_name, "popcapgame1.exe") == 0 ||
         zl_resolve_ci_file(out->root_dir, "steam_api.dll", tmp, sizeof(tmp))) {
         out->edition = ZL_EDITION_STEAM;
     } else if (zl_resolve_ci_file(out->root_dir, "adlist.txt", tmp, sizeof(tmp)) ||
-               zl_resolve_ci_file(out->root_dir, "launch.ini", tmp, sizeof(tmp))) {
+               zl_resolve_ci_file(out->root_dir, "launch.ini", tmp, sizeof(tmp)) ||
+               (partner_path[0] && file_contains_any_ci(partner_path, 8192u, kRealMarkers, 3))) {
         out->edition = ZL_EDITION_REALARCADE;
-    } else if (out->is_upx) {
+    } else if (out->is_upx ||
+               zl_resolve_ci_file(out->root_dir, "drm.xml.bin", tmp, sizeof(tmp)) ||
+               zl_resolve_ci_file(out->root_dir, "PopUninstall.exe", tmp, sizeof(tmp)) ||
+               (partner_path[0] && file_contains_any_ci(partner_path, 8192u, kPopcapMarkers, 1))) {
         out->edition = ZL_EDITION_POPCAP_DIRECT;
-    } else if (zl_resolve_ci_file(out->root_dir, "zumares.dll", tmp, sizeof(tmp))) {
+    } else if (zl_resolve_ci_file(out->root_dir, "zumares.dll", tmp, sizeof(tmp)) ||
+               (partner_path[0] && file_contains_any_ci(partner_path, 8192u, kGhMarkers, 1))) {
         out->edition = ZL_EDITION_GAMEHOUSE;
     } else {
         char exe_full[ZL_PATH_MAX];
@@ -374,10 +611,41 @@ void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out) {
     }
     snprintf(out->edition_name, sizeof(out->edition_name), "%s", zl_edition_label(out->edition));
 
-    out->has_modules_dir = zl_resolve_ci_dir(out->root_dir, "modules", tmp, sizeof(tmp));
+    char mod_dir_path[ZL_PATH_MAX] = { 0 };
+    out->has_modules_dir = zl_resolve_ci_dir(out->root_dir, "modules", mod_dir_path, sizeof(mod_dir_path)) &&
+                           dir_has_any_dll(mod_dir_path);
+    if (out->has_modules_dir) {
+        if (!zl_resolve_ci_file(mod_dir_path, "zumawebploader.dll", tmp, sizeof(tmp)) &&
+            !zl_resolve_ci_file(mod_dir_path, "zumaoverlay.dll", tmp, sizeof(tmp))) {
+            out->is_lite_patched = true;
+        }
+    }
     out->has_bak = zl_resolve_ci_dir(out->root_dir, "bak", tmp, sizeof(tmp));
     out->has_bak_fullgame_flag = zl_resolve_ci_file(out->root_dir, "bak/.fullgame_deployed", tmp, sizeof(tmp));
     out->has_extras_dir = zl_resolve_ci_dir(out->root_dir, "extras", tmp, sizeof(tmp));
+
+    char lxp[ZL_PATH_MAX] = { 0 };
+    if (zl_resolve_ci_file(out->root_dir, "levels/levels.xml", lxp, sizeof(lxp))) {
+        out->has_compleluxe_levels_xml = levels_xml_is_compleluxe(lxp);
+    }
+    out->has_linux_leftovers =
+        zl_resolve_ci_file(out->root_dir, ".zc_linux_appimage", tmp, sizeof(tmp)) ||
+        zl_resolve_ci_file(out->root_dir, "Zuma Deluxe.AppImage", tmp, sizeof(tmp)) ||
+        zl_resolve_ci_file(out->root_dir, "zuma_icon.png", tmp, sizeof(tmp)) ||
+        zl_resolve_ci_file(out->root_dir, "libzuma_aot.so", tmp, sizeof(tmp));
+
+    char cust_dir[ZL_PATH_MAX] = { 0 };
+    bool has_customres = zl_resolve_ci_dir(out->root_dir, "imagescustomres", cust_dir, sizeof(cust_dir)) &&
+                         dir_is_nonempty(cust_dir);
+    bool has_zc_ini = zl_resolve_ci_file(out->root_dir, "properties/zucomplexconf.ini", tmp, sizeof(tmp)) ||
+                      zl_resolve_ci_file(out->root_dir, "properties/zucomplexconf.inf", tmp, sizeof(tmp)) ||
+                      zl_resolve_ci_file(out->root_dir, "properties/resources_extra.xml", tmp, sizeof(tmp));
+    bool has_bak_manifest = zl_resolve_ci_file(out->root_dir, "bak/.zc_deployed_manifest.txt", tmp, sizeof(tmp)) ||
+                            out->has_bak_fullgame_flag;
+    bool has_fg_leftovers = has_root_compleluxe_leftovers(out->root_dir);
+
+    out->has_residual_files = out->has_compleluxe_levels_xml || has_customres || has_zc_ini ||
+                              has_bak_manifest || has_fg_leftovers || out->has_linux_leftovers;
 
     (void)has_prop_xml;
     pak_names_free(&pak);
@@ -389,14 +657,20 @@ void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out) {
 
     bool has_overlay_xml = zl_resolve_ci_file(out->root_dir, "properties/overlay.xml", tmp, sizeof(tmp));
     bool has_trans_xml   = zl_resolve_ci_file(out->root_dir, "properties/transitions.xml", tmp, sizeof(tmp));
-    bool has_overunder   = zl_resolve_ci_dir(out->root_dir, "levels/overunder", tmp, sizeof(tmp));
+    bool has_tzompantli  = zl_resolve_ci_dir(out->root_dir, "levels/tzompantli", tmp, sizeof(tmp));
+    bool has_dummy_lvl   = zl_resolve_ci_dir(out->root_dir, "levels/dummy", tmp, sizeof(tmp));
+    bool has_fg_overlay  = zl_resolve_ci_file(out->root_dir, "levels/blackswirley/overlay.webp", tmp, sizeof(tmp)) ||
+                           zl_resolve_ci_file(out->root_dir, "levels/blackswirley/overlay.png", tmp, sizeof(tmp));
 
     if (out->is_pe_patched || out->has_modules_dir) {
-        if (out->has_bak_fullgame_flag || has_overlay_xml || has_trans_xml || has_overunder) {
+        if (out->has_bak_fullgame_flag || out->has_compleluxe_levels_xml || has_overlay_xml ||
+            has_trans_xml || has_tzompantli || has_dummy_lvl || has_fg_overlay) {
             out->state = ZL_STATE_PATCHED_FULL;
         } else {
             out->state = ZL_STATE_PATCHED_ONLY;
         }
+    } else if (out->has_residual_files) {
+        out->state = ZL_STATE_RESIDUAL_DIRTY;
     } else {
         out->state = ZL_STATE_VANILLA;
     }

@@ -12,6 +12,7 @@ extern "C" {
 typedef struct {
     bool is_lite;
     bool full_game;
+    bool official_spheres;
     bool from_local_file;
     char local_pkg_path[ZL_PATH_MAX];
     int  target_w;
@@ -57,6 +58,9 @@ bool zl_install_zucompleluxe(
     zl_log_fn logger,
     void *log_ctx
 );
+
+/* Search current game_root, parent dir, and self_dir for local ZuCompleluxe (.apk/.zip/.exe/.AppImage/.tar.gz). */
+bool zl_find_local_zc_package(const char *game_root, const char *self_dir, bool want_lite, char *out_path, size_t cap);
 
 #ifdef __cplusplus
 }

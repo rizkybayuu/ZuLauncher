@@ -8,6 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 static void emit_log(zl_log_fn logger, void *ctx, const char *fmt, ...) {
     if (!logger) return;
     char buf[512];
@@ -74,17 +82,127 @@ static bool has_ci_prefix(const char *s, const char *pref) {
     return true;
 }
 
+static bool has_ci_ext(const char *s, const char *ext) {
+    size_t sl = strlen(s), el = strlen(ext);
+    return sl >= el && zl_stricmp(s + sl - el, ext) == 0;
+}
+
+static bool is_vanilla_level_dir_name(const char *name) {
+    static const char *const kVanillaLevels[] = {
+        "blackswirley", "claw", "coaster", "groovefest", "inversespiral",
+        "longrange", "loopy", "overunder", "riverbed", "serpents",
+        "snakepit", "space", "spaceinvaders", "spiral", "squaresville",
+        "targetglyph", "tiltspiral", "triangle", "tripleblackswirley", "tripleserpent",
+        "triplesnakepit", "tunnellevel", "turnaround", "underover", "warshak"
+    };
+    if (!name || !name[0]) return false;
+    for (size_t i = 0; i < sizeof(kVanillaLevels) / sizeof(kVanillaLevels[0]); ++i) {
+        if (zl_stricmp(name, kVanillaLevels[i]) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_compleluxe_level_overlay_file(const char *rel) {
+    if (!has_ci_prefix(rel, "levels/")) return false;
+    const char *sub = rel + 7;
+    if (!sub[0] || has_ci_prefix(sub, "cached_thumbnails/")) return false;
+
+    const char *sl = strchr(sub, '/');
+    if (!sl) {
+        return zl_stricmp(sub, "levels.xml") == 0 || zl_stricmp(sub, "levels_zcplx.xml") == 0;
+    }
+
+    char top[128];
+    size_t tl = (size_t)(sl - sub);
+    if (tl == 0 || tl >= sizeof(top)) return false;
+    memcpy(top, sub, tl);
+    top[tl] = '\0';
+
+    if (zl_stricmp(top, "perm_thumbnails") == 0) {
+        const char *leaf = zl_path_basename(rel);
+        char stem[128];
+        snprintf(stem, sizeof(stem), "%s", leaf);
+        char *dot = strrchr(stem, '.');
+        if (dot) *dot = '\0';
+        return !is_vanilla_level_dir_name(stem);
+    }
+
+    if (!is_vanilla_level_dir_name(top)) {
+        return true;
+    }
+
+    const char *leaf = zl_path_basename(rel);
+    if (has_ci_ext(leaf, ".webp")) return true;
+    if (zl_stricmp(leaf, "overlay.png") == 0 || zl_stricmp(leaf, "overlay.webp") == 0) return true;
+    if (has_ci_prefix(leaf, "sprite") && (has_ci_ext(leaf, ".png") || has_ci_ext(leaf, ".webp"))) return true;
+    if (zl_stricmp(top, "tripleserpent") != 0 &&
+        has_ci_prefix(leaf, "_tunnel") && (has_ci_ext(leaf, ".jpg") || has_ci_ext(leaf, ".png"))) {
+        return true;
+    }
+    if (zl_stricmp(top, "serpents") != 0 &&
+        has_ci_prefix(leaf, "_quake") &&
+        (has_ci_ext(leaf, ".gif") || has_ci_ext(leaf, ".jpg") || has_ci_ext(leaf, ".png"))) {
+        return true;
+    }
+    return false;
+}
+
 static bool files_identical(const char *a, const char *b) {
     return zl_files_equal(a, b);
+}
+
+static bool is_fullgame_customres_rel(const char *rel) {
+    if (!has_ci_prefix(rel, "imagescustomres/")) return false;
+    const char *sub = rel + 16;
+    if (has_ci_prefix(sub, "transitions/")) return true;
+    static const char *const kFullGameCustomRes[] = {
+        "loadingscreen.webp", "loadingscreen.png",
+        "mmscreen.webp", "mmscreen.png",
+        "mmbutton.png", "mmbutton_trigger.jpg",
+        "mmmoregamesbutton.png", "mmquitbutton.png",
+        "loaderbar.jpg", "_loaderbar.jpg"
+    };
+    for (size_t i = 0; i < sizeof(kFullGameCustomRes) / sizeof(kFullGameCustomRes[0]); ++i) {
+        if (zl_stricmp(sub, kFullGameCustomRes[i]) == 0) return true;
+    }
+    return false;
+}
+
+static bool file_contains_ci_small(const char *path, size_t max_bytes, const char *needle) {
+    if (!path || !needle || !needle[0]) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint8_t *buf = (uint8_t *)malloc(max_bytes + 1u);
+    if (!buf) { fclose(f); return false; }
+    size_t len = fread(buf, 1, max_bytes, f);
+    fclose(f);
+    buf[len] = '\0';
+    size_t nl = strlen(needle);
+    bool hit = false;
+    for (size_t i = 0; i + nl <= len; ++i) {
+        size_t j = 0;
+        while (j < nl && tolower((unsigned char)buf[i + j]) == tolower((unsigned char)needle[j])) j++;
+        if (j == nl) { hit = true; break; }
+    }
+    free(buf);
+    return hit;
+}
+
+static bool layout_xml_is_fullgame(const char *path) {
+    return file_contains_ci_small(path, 65536u, "<CompositeButton") ||
+           file_contains_ci_small(path, 4096u, "fixed hardcoded Full-Game") ||
+           file_contains_ci_small(path, 4096u, "scaled for 1200x675");
 }
 
 static bool is_patch_only_rel(const char *rel, const char *exe_name) {
     if (exe_name && exe_name[0] && zl_stricmp(rel, exe_name) == 0) return true;
     if (has_ci_prefix(rel, "modules/")) return true;
-    if (has_ci_prefix(rel, "imagescustomres/")) return true;
+    if (has_ci_prefix(rel, "imagescustomres/")) return !is_fullgame_customres_rel(rel);
     if (zl_stricmp(rel, "properties/zucomplexconf.ini") == 0) return true;
     if (zl_stricmp(rel, "properties/zucomplexconf.inf") == 0) return true;
     if (zl_stricmp(rel, "properties/layout.xml") == 0) return true;
+    if (zl_stricmp(rel, "properties/overlay.xml") == 0) return true;
+    if (zl_stricmp(rel, "properties/transitions.xml") == 0) return true;
     if (zl_stricmp(rel, "properties/resources_extra.xml") == 0) return true;
     if (zl_stricmp(rel, "properties/resources.xml") == 0) return true;
     if (zl_stricmp(rel, "zuma_android_reg.ini") == 0) return true;
@@ -127,6 +245,20 @@ static int split_stage_cb(const ZlWalkEntry *ent, void *ctx) {
         if (files_identical(stage_f, van_f)) {
             return 0;
         }
+    }
+
+    /* Route Full-Game exclusive UI overlays/layout to Mod bucket when Full-Game mode is active */
+    if (s->is_full_game &&
+        (is_fullgame_customres_rel(rel) ||
+         (zl_stricmp(rel, "properties/layout.xml") == 0 && layout_xml_is_fullgame(stage_f)))) {
+        char dst[ZL_PATH_MAX];
+        zl_path_join(dst, sizeof(dst), s->mod_dst, rel);
+        if (!zl_copy_file(stage_f, dst)) {
+            s->ok = false;
+            return -1;
+        }
+        s->mod_files++;
+        return 0;
     }
 
     if (is_patch_only_rel(rel, s->exe_name)) {
@@ -273,6 +405,7 @@ typedef struct {
     const char *mod_dst;
     const char *exe_name;
     bool        is_full_game;
+    bool        residual_only;
     const ZlStrSet *fg_manifest;
     const ZlStrSet *bak_files;
     int         patch_files;
@@ -289,28 +422,25 @@ static int collect_bak_files_cb(const ZlWalkEntry *ent, void *ctx) {
     return 0;
 }
 
-static bool is_fullgame_mod_rel(const ZlMigCtx *m, const char *rel) {
+static bool is_fullgame_mod_rel(const ZlMigCtx *m, const char *rel, const char *src_abs) {
     if (!m->is_full_game) return false;
-    if (has_ci_prefix(rel, "imagescustomres/")) return false;
+    if (has_ci_prefix(rel, "levels/cached_thumbnails/")) return false;
+
+    if (is_fullgame_customres_rel(rel)) return true;
+    if (zl_stricmp(rel, "properties/layout.xml") == 0 && layout_xml_is_fullgame(src_abs)) return true;
+
     if (is_patch_only_rel(rel, m->exe_name)) return false;
 
-    if (zl_stricmp(rel, "properties/overlay.xml") == 0) return true;
-    if (zl_stricmp(rel, "properties/transitions.xml") == 0) return true;
     if (strset_has(m->fg_manifest, rel)) return true;
 
     /* Any file in root that was backed up into bak/<domain>/... was overridden by Full-Game mod */
     if (strset_has(m->bak_files, rel)) return true;
 
-    /* Common Full-Game added files for legacy installs lacking .zc_deployed_manifest.txt */
-    if (has_ci_prefix(rel, "levels/overunder/") ||
-        zl_stricmp(rel, "levels/perm_thumbnails/overunder.jpg") == 0 ||
-        zl_stricmp(rel, "levels/levels.xml") == 0) {
-        return true;
-    }
-    if (has_ci_prefix(rel, "levels/")) {
-        size_t nl = strlen(rel);
-        if (nl > 5 && zl_stricmp(rel + nl - 5, ".webp") == 0) return true;
-    }
+    /* All Compleluxe level assets: new level dirs (dummy, tzompantli), overlays, sprites, tunnels, webps */
+    if (is_compleluxe_level_overlay_file(rel)) return true;
+
+    /* Standalone WebP images added by Full-Game mod */
+    if (has_ci_prefix(rel, "images/") && has_ci_ext(rel, ".webp")) return true;
     return false;
 }
 
@@ -330,20 +460,61 @@ static int migrate_classify_cb(const ZlWalkEntry *ent, void *ctx) {
     char src[ZL_PATH_MAX];
     zl_path_join(src, sizeof(src), m->game_root, rel);
 
-    /* Legacy patch/runtime logs cleaned from root */
-    if (zl_stricmp(rel, "zumatest.log") == 0 || zl_stricmp(rel, "levels/levels_zcplx.xml") == 0) {
+    /* Legacy patch/runtime logs, Linux wrapper leftovers & cached thumbnails purged from root */
+    if (zl_stricmp(rel, "zumatest.log") == 0 ||
+        zl_stricmp(rel, "crash.txt") == 0 ||
+        zl_stricmp(rel, ".zc_linux_appimage") == 0 ||
+        zl_stricmp(rel, "Zuma Deluxe.AppImage") == 0 ||
+        zl_stricmp(rel, "zuma_icon.png") == 0 ||
+        zl_stricmp(rel, "levels/levels_zcplx.xml") == 0 ||
+        zl_stricmp(rel, "libzuma_aot.so") == 0 ||
+        has_ci_prefix(rel, "levels/cached_thumbnails/")) {
         strset_add(&m->to_delete_from_root, rel);
         return 0;
     }
 
     /* Check Full-Game Mod files BEFORE patch-only fallback */
-    if (is_fullgame_mod_rel(m, rel)) {
-        char dst[ZL_PATH_MAX];
-        zl_path_join(dst, sizeof(dst), m->mod_dst, rel);
-        if (!zl_copy_file(src, dst)) { m->ok = false; return -1; }
-        m->mod_files++;
+    if (is_fullgame_mod_rel(m, rel, src)) {
+        if (m->residual_only && zl_stricmp(rel, "levels/levels.xml") == 0) {
+            bool xml_is_zc = file_contains_ci_small(src, 131072u, "<Variant") ||
+                             file_contains_ci_small(src, 131072u, "tzompantli") ||
+                             file_contains_ci_small(src, 131072u, "colorramp=") ||
+                             file_contains_ci_small(src, 131072u, "opacity=") ||
+                             file_contains_ci_small(src, 131072u, "blend=");
+            if (!xml_is_zc) {
+                return 0; /* Keep authentic Vanilla levels/levels.xml untouched! */
+            }
+            if (m->mod_dst[0]) {
+                char dst[ZL_PATH_MAX];
+                zl_path_join(dst, sizeof(dst), m->mod_dst, rel);
+                if (!zl_file_exists(dst)) {
+                    if (!zl_copy_file(src, dst)) { m->ok = false; return -1; }
+                    m->mod_files++;
+                }
+            }
+            strset_add(&m->to_delete_from_root, rel);
+            return 0;
+        }
+        if (m->mod_dst[0]) {
+            char dst[ZL_PATH_MAX];
+            zl_path_join(dst, sizeof(dst), m->mod_dst, rel);
+            if (!m->residual_only || !zl_file_exists(dst)) {
+                if (!zl_copy_file(src, dst)) { m->ok = false; return -1; }
+                m->mod_files++;
+            }
+        }
         if (!strset_has(m->bak_files, rel)) {
-            /* New file not present in vanilla -> remove from ./ after restore */
+            strset_add(&m->to_delete_from_root, rel);
+        }
+        return 0;
+    }
+
+    if (m->residual_only) {
+        /* Residual mode: root has Vanilla EXE and no module DLLs, so purge leftover
+         * patch configs/generated files cleanly rather than creating a broken 0-DLL patch slot. */
+        if (is_patch_only_rel(rel, m->exe_name) &&
+            !(m->exe_name && m->exe_name[0] && zl_stricmp(rel, m->exe_name) == 0) &&
+            zl_stricmp(rel, "properties/resources.xml") != 0) {
             strset_add(&m->to_delete_from_root, rel);
         }
         return 0;
@@ -370,6 +541,332 @@ static int migrate_classify_cb(const ZlWalkEntry *ent, void *ctx) {
     return 0;
 }
 
+/* Remove any case-insensitive file collisions in dst_dir before copying regular file */
+static void remove_ci_file_siblings(const char *dst_dir, const char *fname) {
+#ifdef _WIN32
+    (void)dst_dir;
+    (void)fname;
+#else
+    DIR *d = opendir(dst_dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        if (zl_stricmp(de->d_name, fname) == 0) {
+            char cand[ZL_PATH_MAX];
+            zl_path_join(cand, sizeof(cand), dst_dir, de->d_name);
+            if (zl_file_exists(cand)) {
+                zl_remove_file(cand);
+            }
+        }
+    }
+    closedir(d);
+#endif
+}
+
+/* Copy src_dir -> dst_dir while eliminating POSIX case-variant duplicate folders/files */
+static bool copy_tree_ci_overwrite(const char *src_dir, const char *dst_dir) {
+    if (!zl_dir_exists(src_dir)) return false;
+    if (!zl_mkdir_p(dst_dir)) return false;
+#ifdef _WIN32
+    return zl_copy_tree(src_dir, dst_dir, false);
+#else
+    DIR *d = opendir(src_dir);
+    if (!d) return false;
+    bool ok = true;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        char s_sub[ZL_PATH_MAX], d_sub[ZL_PATH_MAX];
+        zl_path_join(s_sub, sizeof(s_sub), src_dir, de->d_name);
+
+        if (zl_dir_exists(s_sub)) {
+            /* Unify any existing case-variant sibling directory in dst_dir to de->d_name */
+            zl_path_join(d_sub, sizeof(d_sub), dst_dir, de->d_name);
+            DIR *dd = opendir(dst_dir);
+            if (dd) {
+                struct dirent *dde;
+                while ((dde = readdir(dd)) != NULL) {
+                    if (dde->d_name[0] == '.') continue;
+                    if (strcmp(dde->d_name, de->d_name) != 0 && zl_stricmp(dde->d_name, de->d_name) == 0) {
+                        char alt[ZL_PATH_MAX];
+                        zl_path_join(alt, sizeof(alt), dst_dir, dde->d_name);
+                        if (zl_dir_exists(alt)) {
+                            if (!zl_dir_exists(d_sub)) {
+                                rename(alt, d_sub);
+                            } else {
+                                copy_tree_ci_overwrite(alt, d_sub);
+                                zl_rm_tree(alt);
+                            }
+                        }
+                    }
+                }
+                closedir(dd);
+            }
+            if (!copy_tree_ci_overwrite(s_sub, d_sub)) { ok = false; break; }
+        } else {
+            remove_ci_file_siblings(dst_dir, de->d_name);
+            zl_path_join(d_sub, sizeof(d_sub), dst_dir, de->d_name);
+            if (!zl_copy_file(s_sub, d_sub)) { ok = false; break; }
+        }
+    }
+    closedir(d);
+    return ok;
+#endif
+}
+
+static int collect_purge_nonvanilla_levels_cb(const ZlWalkEntry *ent, void *ctx) {
+    ZlStrSet *purge = (ZlStrSet *)ctx;
+    if (ent->is_dir) return 0;
+    char rel[ZL_PATH_MAX];
+    zl_path_join(rel, sizeof(rel), "levels", ent->rel_path);
+    zl_path_normalize_slashes(rel);
+    for (char *p = rel; *p; ++p) if (*p == '\\') *p = '/';
+    if (is_compleluxe_level_overlay_file(rel) && zl_stricmp(rel, "levels/levels.xml") != 0) {
+        strset_add(purge, rel);
+    }
+    return 0;
+}
+
+static void purge_nonvanilla_root_leftovers(const char *game_root, const char *bak_root, bool is_full) {
+    char root_levels[ZL_PATH_MAX];
+    if (zl_resolve_ci_dir(game_root, "levels", root_levels, sizeof(root_levels))) {
+        char ct[ZL_PATH_MAX];
+        if (zl_resolve_ci_dir(root_levels, "cached_thumbnails", ct, sizeof(ct))) {
+            zl_rm_tree(ct);
+        }
+
+        /* Remove any directory under levels/ not present in retail Vanilla or listed in .zc_created_dirs.txt */
+        ZlStrSet created_dirs = { 0 };
+        if (bak_root && bak_root[0]) {
+            char cd_txt[ZL_PATH_MAX];
+            if (zl_resolve_ci_file(bak_root, ".zc_created_dirs.txt", cd_txt, sizeof(cd_txt))) {
+                FILE *cf = fopen(cd_txt, "r");
+                if (cf) {
+                    char line[ZL_PATH_MAX];
+                    while (fgets(line, sizeof(line), cf)) strset_add(&created_dirs, line);
+                    fclose(cf);
+                }
+            }
+        }
+        for (int i = 0; i < created_dirs.count; ++i) {
+            char abs[ZL_PATH_MAX];
+            if (zl_resolve_ci_dir(game_root, created_dirs.items[i], abs, sizeof(abs))) {
+                zl_rm_tree(abs);
+            }
+        }
+        strset_free(&created_dirs);
+
+#ifndef _WIN32
+        DIR *ld = opendir(root_levels);
+        if (ld) {
+            struct dirent *de;
+            while ((de = readdir(ld)) != NULL) {
+                if (de->d_name[0] == '.') continue;
+                char sub[ZL_PATH_MAX];
+                zl_path_join(sub, sizeof(sub), root_levels, de->d_name);
+                if (!zl_dir_exists(sub)) continue;
+                if (!is_vanilla_level_dir_name(de->d_name) &&
+                    zl_stricmp(de->d_name, "perm_thumbnails") != 0) {
+                    zl_rm_tree(sub);
+                }
+            }
+            closedir(ld);
+        }
+#else
+        char search[ZL_PATH_MAX];
+        zl_path_join(search, sizeof(search), root_levels, "*");
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(search, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                if (fd.cFileName[0] == '.') continue;
+                if (!is_vanilla_level_dir_name(fd.cFileName) &&
+                    zl_stricmp(fd.cFileName, "perm_thumbnails") != 0) {
+                    char sub[ZL_PATH_MAX];
+                    zl_path_join(sub, sizeof(sub), root_levels, fd.cFileName);
+                    zl_rm_tree(sub);
+                }
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+#endif
+
+        ZlStrSet extra_lvl_files = { 0 };
+        zl_walk_dir(root_levels, collect_purge_nonvanilla_levels_cb, &extra_lvl_files);
+        for (int i = 0; i < extra_lvl_files.count; ++i) {
+            char abs[ZL_PATH_MAX];
+            zl_path_join(abs, sizeof(abs), game_root, extra_lvl_files.items[i]);
+            zl_remove_file(abs);
+        }
+        strset_free(&extra_lvl_files);
+    }
+
+    if (is_full) {
+        char root_imgs[ZL_PATH_MAX];
+        if (zl_resolve_ci_dir(game_root, "images", root_imgs, sizeof(root_imgs))) {
+            /* Purge any leftover .webp files inside root/images */
+#ifndef _WIN32
+            DIR *id = opendir(root_imgs);
+            if (id) {
+                struct dirent *de;
+                while ((de = readdir(id)) != NULL) {
+                    if (has_ci_ext(de->d_name, ".webp")) {
+                        char wf[ZL_PATH_MAX];
+                        zl_path_join(wf, sizeof(wf), root_imgs, de->d_name);
+                        zl_remove_file(wf);
+                    }
+                }
+                closedir(id);
+            }
+#else
+            char search[ZL_PATH_MAX];
+            zl_path_join(search, sizeof(search), root_imgs, "*.webp");
+            WIN32_FIND_DATAA fd;
+            HANDLE h = FindFirstFileA(search, &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                do {
+                    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                        char wf[ZL_PATH_MAX];
+                        zl_path_join(wf, sizeof(wf), root_imgs, fd.cFileName);
+                        zl_remove_file(wf);
+                    }
+                } while (FindNextFileA(h, &fd));
+                FindClose(h);
+            }
+#endif
+        }
+    }
+}
+
+static void dedup_dir_files_ci_prefer_vanilla(const char *dir_abs, const char *mod_sub_abs) {
+#ifdef _WIN32
+    (void)dir_abs;
+    (void)mod_sub_abs;
+#else
+    DIR *d = opendir(dir_abs);
+    if (!d) return;
+    char *names[256];
+    int n = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && n < 256) {
+        if (de->d_name[0] == '.') continue;
+        char full[ZL_PATH_MAX];
+        zl_path_join(full, sizeof(full), dir_abs, de->d_name);
+        if (zl_file_exists(full)) {
+            names[n++] = strdup(de->d_name);
+        }
+    }
+    closedir(d);
+
+    for (int i = 0; i < n; ++i) {
+        if (!names[i]) continue;
+        for (int j = i + 1; j < n; ++j) {
+            if (!names[j] || zl_stricmp(names[i], names[j]) != 0) continue;
+            char pa[ZL_PATH_MAX], pb[ZL_PATH_MAX];
+            zl_path_join(pa, sizeof(pa), dir_abs, names[i]);
+            zl_path_join(pb, sizeof(pb), dir_abs, names[j]);
+            uint64_t sza = 0, szb = 0;
+            zl_get_file_info(pa, &sza, NULL);
+            zl_get_file_info(pb, &szb, NULL);
+
+            int drop_idx = -1;
+            if (mod_sub_abs && mod_sub_abs[0] && zl_dir_exists(mod_sub_abs)) {
+                char mod_f[ZL_PATH_MAX];
+                if (zl_resolve_ci_file(mod_sub_abs, names[i], mod_f, sizeof(mod_f))) {
+                    if (zl_files_equal(pa, mod_f)) drop_idx = i;
+                    else if (zl_files_equal(pb, mod_f)) drop_idx = j;
+                }
+            }
+            if (drop_idx < 0) {
+                drop_idx = (sza >= szb) ? i : j;
+            }
+            const char *drop_path = (drop_idx == i) ? pa : pb;
+            if (mod_sub_abs && mod_sub_abs[0]) {
+                char mod_dst_f[ZL_PATH_MAX];
+                if (!zl_resolve_ci_file(mod_sub_abs, names[drop_idx], mod_dst_f, sizeof(mod_dst_f))) {
+                    zl_path_join(mod_dst_f, sizeof(mod_dst_f), mod_sub_abs, names[drop_idx]);
+                    zl_copy_file(drop_path, mod_dst_f);
+                }
+            }
+            zl_remove_file(drop_path);
+            free(names[drop_idx]);
+            names[drop_idx] = NULL;
+            if (drop_idx == i) break;
+        }
+    }
+    for (int i = 0; i < n; ++i) free(names[i]);
+#endif
+}
+
+static void dedup_levels_case_variants(const char *game_root, const char *mod_dst) {
+#ifdef _WIN32
+    (void)game_root;
+    (void)mod_dst;
+#else
+    char root_levels[ZL_PATH_MAX];
+    if (!zl_resolve_ci_dir(game_root, "levels", root_levels, sizeof(root_levels))) return;
+
+    DIR *d = opendir(root_levels);
+    if (!d) return;
+    char *dirs[128];
+    int n = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && n < 128) {
+        if (de->d_name[0] == '.') continue;
+        char sub[ZL_PATH_MAX];
+        zl_path_join(sub, sizeof(sub), root_levels, de->d_name);
+        if (zl_dir_exists(sub)) dirs[n++] = strdup(de->d_name);
+    }
+    closedir(d);
+
+    for (int i = 0; i < n; ++i) {
+        if (!dirs[i]) continue;
+        for (int j = i + 1; j < n; ++j) {
+            if (!dirs[j] || zl_stricmp(dirs[i], dirs[j]) != 0) continue;
+            char da[ZL_PATH_MAX], db[ZL_PATH_MAX];
+            zl_path_join(da, sizeof(da), root_levels, dirs[i]);
+            zl_path_join(db, sizeof(db), root_levels, dirs[j]);
+
+            /* If one contains .webp / overlay.png, that one is Compleluxe; else remove exact-lowercase sibling */
+            bool a_lower = (strcmp(dirs[i], dirs[j]) > 0); /* lowercase ASCII > uppercase ASCII */
+            int drop_idx = a_lower ? i : j;
+            const char *drop_dir = (drop_idx == i) ? da : db;
+            if (mod_dst && mod_dst[0]) {
+                char mod_lvls[ZL_PATH_MAX], mod_sub[ZL_PATH_MAX];
+                zl_path_join(mod_lvls, sizeof(mod_lvls), mod_dst, "levels");
+                zl_path_join(mod_sub, sizeof(mod_sub), mod_lvls, dirs[drop_idx]);
+                if (!zl_dir_exists(mod_sub)) {
+                    zl_copy_tree(drop_dir, mod_sub, false);
+                }
+            }
+            zl_rm_tree(drop_dir);
+            free(dirs[drop_idx]);
+            dirs[drop_idx] = NULL;
+            if (drop_idx == i) break;
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!dirs[i]) continue;
+        char sub[ZL_PATH_MAX], mod_sub[ZL_PATH_MAX] = { 0 };
+        zl_path_join(sub, sizeof(sub), root_levels, dirs[i]);
+        if (mod_dst && mod_dst[0]) {
+            char ml[ZL_PATH_MAX];
+            zl_path_join(ml, sizeof(ml), mod_dst, "levels");
+            if (!zl_resolve_ci_dir(mod_dst, "levels", ml, sizeof(ml))) {
+                zl_path_join(ml, sizeof(ml), mod_dst, "levels");
+            }
+            if (!zl_resolve_ci_dir(ml, dirs[i], mod_sub, sizeof(mod_sub))) {
+                zl_path_join(mod_sub, sizeof(mod_sub), ml, dirs[i]);
+            }
+        }
+        dedup_dir_files_ci_prefer_vanilla(sub, mod_sub);
+        free(dirs[i]);
+    }
+#endif
+}
+
 bool zl_migrate_root_to_extras(
     const char *game_root,
     const char *patch_name,
@@ -380,51 +877,76 @@ bool zl_migrate_root_to_extras(
     if (!game_root || !game_root[0]) return false;
     ZlValidationReport rep;
     zl_validate_zuma_dir(game_root, &rep);
-    if (rep.state != ZL_STATE_PATCHED_ONLY && rep.state != ZL_STATE_PATCHED_FULL) {
-        emit_log(logger, log_ctx, "[INFO] Directory is not in a root-patched state (%s).", zl_state_label(rep.state));
+    if (rep.state != ZL_STATE_PATCHED_ONLY &&
+        rep.state != ZL_STATE_PATCHED_FULL &&
+        rep.state != ZL_STATE_RESIDUAL_DIRTY) {
+        emit_log(logger, log_ctx, "[INFO] Directory does not need root separation (%s).", zl_state_label(rep.state));
         return false;
     }
 
-    /* Find vanilla EXE backup cleanly before moving anything */
+    bool residual_only = (rep.state == ZL_STATE_RESIDUAL_DIRTY) || (!rep.is_pe_patched && !rep.has_modules_dir);
+
+    /* Find vanilla EXE backup cleanly when EXE is still patched in root */
     char bak_exe[ZL_PATH_MAX] = { 0 };
-    const char *exe_cands[] = {
-        "bak/%s", "bak/Zuma.exe", "modules/bak/%s", "modules/bak/Zuma.exe"
-    };
-    for (size_t i = 0; i < sizeof(exe_cands) / sizeof(exe_cands[0]); ++i) {
-        char rel[ZL_PATH_MAX];
-        if (i == 0 || i == 2) snprintf(rel, sizeof(rel), exe_cands[i], rep.exe_name);
-        else snprintf(rel, sizeof(rel), "%s", exe_cands[i]);
-        if (zl_resolve_ci_file(game_root, rel, bak_exe, sizeof(bak_exe))) {
-            bool is_p = false, is_s = false, is_u = false;
-            int lnk = 0;
-            if (zl_pe_inspect_exe(bak_exe, &is_p, &is_s, &is_u, &lnk) && !is_p) {
-                break;
+    if (!residual_only) {
+        const char *exe_cands[] = {
+            "bak/%s", "bak/Zuma.exe", "modules/bak/%s", "modules/bak/Zuma.exe"
+        };
+        for (size_t i = 0; i < sizeof(exe_cands) / sizeof(exe_cands[0]); ++i) {
+            char rel[ZL_PATH_MAX];
+            if (i == 0 || i == 2) snprintf(rel, sizeof(rel), exe_cands[i], rep.exe_name);
+            else snprintf(rel, sizeof(rel), "%s", exe_cands[i]);
+            if (zl_resolve_ci_file(game_root, rel, bak_exe, sizeof(bak_exe))) {
+                bool is_p = false, is_s = false, is_u = false;
+                int lnk = 0;
+                if (zl_pe_inspect_exe(bak_exe, &is_p, &is_s, &is_u, &lnk) && !is_p) {
+                    break;
+                }
+                bak_exe[0] = '\0';
             }
-            bak_exe[0] = '\0';
         }
-    }
-    if (!bak_exe[0]) {
-        emit_log(logger, log_ctx, "[ERROR] Clean vanilla backup EXE not found in bak/ or modules/bak/.");
-        return false;
+        if (!bak_exe[0]) {
+            emit_log(logger, log_ctx, "[ERROR] Clean vanilla backup EXE not found in bak/ or modules/bak/.");
+            return false;
+        }
     }
 
     const char *pname = (patch_name && patch_name[0]) ? patch_name : "ZuCompleluxe";
     const char *mname = (mod_name && mod_name[0]) ? mod_name : "Zuma Compleluxe";
-    bool is_full = (rep.state == ZL_STATE_PATCHED_FULL);
+    bool is_full = (rep.state == ZL_STATE_PATCHED_FULL) ||
+                   (rep.state == ZL_STATE_RESIDUAL_DIRTY && rep.has_residual_files);
 
     char patch_base[ZL_PATH_MAX], patch_dst[ZL_PATH_MAX], mod_dst[ZL_PATH_MAX];
     zl_path_join(patch_base, sizeof(patch_base), game_root, ZL_PATCH_REL);
     zl_path_join(patch_dst, sizeof(patch_dst), patch_base, pname);
-    zl_rm_tree(patch_dst);
-    if (!zl_mkdir_p(patch_dst)) return false;
+    if (!residual_only) {
+        zl_rm_tree(patch_dst);
+    }
 
     mod_dst[0] = '\0';
     if (is_full) {
         char mod_base[ZL_PATH_MAX];
         zl_path_join(mod_base, sizeof(mod_base), game_root, ZL_MODS_REL);
         zl_path_join(mod_dst, sizeof(mod_dst), mod_base, mname);
-        zl_rm_tree(mod_dst);
-        if (!zl_mkdir_p(mod_dst)) return false;
+        if (!residual_only) {
+            zl_rm_tree(mod_dst);
+        }
+    }
+
+    /* Clean up stray root ./blackswirley/ directory caused by older path-join bug if present */
+    char stray_bs[ZL_PATH_MAX];
+    if (zl_resolve_ci_dir(game_root, "blackswirley", stray_bs, sizeof(stray_bs))) {
+        char root_lvls[ZL_PATH_MAX];
+        if (zl_resolve_ci_dir(game_root, "levels", root_lvls, sizeof(root_lvls))) {
+            if (is_full && mod_dst[0]) {
+                char ml[ZL_PATH_MAX], mbs[ZL_PATH_MAX];
+                zl_path_join(ml, sizeof(ml), mod_dst, "levels");
+                zl_path_join(mbs, sizeof(mbs), ml, "blackswirley");
+                if (!zl_dir_exists(mbs)) zl_copy_tree(stray_bs, mbs, false);
+            }
+            zl_rm_tree(stray_bs);
+            emit_log(logger, log_ctx, "[CLEAN] Removed stray root blackswirley/ folder.");
+        }
     }
 
     ZlStrSet fg_manifest = { 0 };
@@ -451,11 +973,14 @@ bool zl_migrate_root_to_extras(
     m.mod_dst = mod_dst;
     m.exe_name = rep.exe_name;
     m.is_full_game = is_full;
+    m.residual_only = residual_only;
     m.fg_manifest = &fg_manifest;
     m.bak_files = &bak_files;
     m.ok = true;
 
-    emit_log(logger, log_ctx, "[SETUP] Extracting ZuCompleluxe patch/mod files into extras/...");
+    emit_log(logger, log_ctx, residual_only
+        ? "[SETUP] Cleaning residual Compleluxe files from root into extras/..."
+        : "[SETUP] Extracting ZuCompleluxe patch/mod files into extras/...");
     if (zl_walk_dir(game_root, migrate_classify_cb, &m) != 0 || !m.ok) {
         strset_free(&fg_manifest);
         strset_free(&bak_files);
@@ -465,14 +990,16 @@ bool zl_migrate_root_to_extras(
     }
 
     /* 1. Restore vanilla executable from backup */
-    char root_exe[ZL_PATH_MAX];
-    zl_path_join(root_exe, sizeof(root_exe), game_root, rep.exe_name);
-    if (!zl_copy_file(bak_exe, root_exe)) {
-        strset_free(&fg_manifest);
-        strset_free(&bak_files);
-        strset_free(&m.to_delete_from_root);
-        emit_log(logger, log_ctx, "[ERROR] Failed restoring vanilla %s from backup.", rep.exe_name);
-        return false;
+    if (!residual_only) {
+        char root_exe[ZL_PATH_MAX];
+        zl_path_join(root_exe, sizeof(root_exe), game_root, rep.exe_name);
+        if (!zl_copy_file(bak_exe, root_exe)) {
+            strset_free(&fg_manifest);
+            strset_free(&bak_files);
+            strset_free(&m.to_delete_from_root);
+            emit_log(logger, log_ctx, "[ERROR] Failed restoring vanilla %s from backup.", rep.exe_name);
+            return false;
+        }
     }
 
     /* 2. Restore properties/resources.xml.bak if present */
@@ -484,7 +1011,7 @@ bool zl_migrate_root_to_extras(
         zl_remove_file(rxml_bak);
     }
 
-    /* 3. Remove mod/patch-only added files from root BEFORE restoring bak/ domains */
+    /* 3. Remove mod/patch-only added files and non-vanilla Compleluxe assets from root BEFORE restoring bak/ */
     for (int i = 0; i < m.to_delete_from_root.count; ++i) {
         char del_p[ZL_PATH_MAX];
         zl_path_join(del_p, sizeof(del_p), game_root, m.to_delete_from_root.items[i]);
@@ -493,13 +1020,13 @@ bool zl_migrate_root_to_extras(
     char extra_dir[ZL_PATH_MAX];
     if (zl_resolve_ci_dir(game_root, "modules", extra_dir, sizeof(extra_dir))) zl_rm_tree(extra_dir);
     if (zl_resolve_ci_dir(game_root, "imagescustomres", extra_dir, sizeof(extra_dir))) zl_rm_tree(extra_dir);
-    if (zl_resolve_ci_dir(game_root, "levels/overunder", extra_dir, sizeof(extra_dir))) zl_rm_tree(extra_dir);
-    /* Remove empty level subdirectories created by Full-Game if not in vanilla */
-    if (is_full && zl_resolve_ci_file(game_root, "levels/perm_thumbnails/overunder.jpg", extra_dir, sizeof(extra_dir))) {
-        zl_remove_file(extra_dir);
-    }
+    if (zl_resolve_ci_file(game_root, "properties/zucomplexconf.ini", extra_dir, sizeof(extra_dir))) zl_remove_file(extra_dir);
+    if (zl_resolve_ci_file(game_root, "properties/zucomplexconf.inf", extra_dir, sizeof(extra_dir))) zl_remove_file(extra_dir);
+    if (zl_resolve_ci_file(game_root, "libzuma_aot.so", extra_dir, sizeof(extra_dir))) zl_remove_file(extra_dir);
 
-    /* 4. Restore every backed-up domain inside bak/<domain>/ back into root ./ */
+    purge_nonvanilla_root_leftovers(game_root, bak_root, is_full);
+
+    /* 4. Restore every backed-up domain inside bak/<domain>/ back into root ./ (case-insensitive overwrite) */
     if (bak_root[0]) {
         static const char *const kDomains[] = {
             "images", "levels", "fonts", "sounds", "music", "properties"
@@ -507,8 +1034,10 @@ bool zl_migrate_root_to_extras(
         for (size_t i = 0; i < sizeof(kDomains) / sizeof(kDomains[0]); ++i) {
             char bdom[ZL_PATH_MAX], rdom[ZL_PATH_MAX];
             if (zl_resolve_ci_dir(bak_root, kDomains[i], bdom, sizeof(bdom))) {
-                zl_path_join(rdom, sizeof(rdom), game_root, kDomains[i]);
-                if (!zl_copy_tree(bdom, rdom, false)) {
+                if (!zl_resolve_ci_dir(game_root, kDomains[i], rdom, sizeof(rdom))) {
+                    zl_path_join(rdom, sizeof(rdom), game_root, kDomains[i]);
+                }
+                if (!copy_tree_ci_overwrite(bdom, rdom)) {
                     emit_log(logger, log_ctx, "[WARN] Partial issue restoring bak/%s.", kDomains[i]);
                 }
             }
@@ -516,16 +1045,29 @@ bool zl_migrate_root_to_extras(
         zl_rm_tree(bak_root);
     }
 
+    dedup_levels_case_variants(game_root, mod_dst);
+
     strset_free(&fg_manifest);
     strset_free(&bak_files);
     strset_free(&m.to_delete_from_root);
 
     ZlValidationReport post;
     zl_validate_zuma_dir(game_root, &post);
-    emit_log(logger, log_ctx,
-             "[SETUP] Separated Patch (%d files -> extras/patch/%s)%s. Root state: %s.",
-             m.patch_files, pname,
-             is_full ? ", Full-Game Mod -> extras/mods" : "",
-             zl_state_label(post.state));
+    if (post.state == ZL_STATE_MISSING_ASSETS && rep.has_compleluxe_levels_xml) {
+        emit_log(logger, log_ctx,
+                 "[WARN] Compleluxe levels/levels.xml was moved to extras/mods/, and no bak/levels/levels.xml backup existed. Restore original Vanilla levels/levels.xml.");
+    }
+    if (m.patch_files > 0) {
+        emit_log(logger, log_ctx,
+                 "[SETUP] Separated Patch (%d files -> extras/patch/%s)%s. Root state: %s.",
+                 m.patch_files, pname,
+                 (is_full && m.mod_files > 0) ? ", Full-Game Mod -> extras/mods" : "",
+                 zl_state_label(post.state));
+    } else {
+        emit_log(logger, log_ctx,
+                 "[SETUP] Cleaned residual files%s. Root state: %s.",
+                 (is_full && m.mod_files > 0) ? ", Full-Game Mod -> extras/mods" : "",
+                 zl_state_label(post.state));
+    }
     return post.state == ZL_STATE_VANILLA;
 }

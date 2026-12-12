@@ -18,9 +18,11 @@
 #include "zl_zip.h"
 
 #include <SDL2/SDL.h>
+#include <GLES2/gl2.h>
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <png.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -122,7 +124,12 @@ static bool pick_dialog_linux(bool is_folder, const char *title, const char *sta
             const char *av[] = { "zenity", "--file-selection", "--directory", "--title", title, "--filename", start, NULL };
             if (run_argv_capture(av, out_path, cap)) return true;
         } else {
-            const char *av[] = { "zenity", "--file-selection", "--title", title, "--filename", start, NULL };
+            const char *av[] = {
+                "zenity", "--file-selection", "--title", title, "--filename", start,
+                "--file-filter=Archives & Packages | *.zip *.rar *.7z *.tar *.tar.gz *.tgz *.tar.xz *.tar.bz2 *.tar.zst *.exe *.apk",
+                "--file-filter=All Files | *",
+                NULL
+            };
             if (run_argv_capture(av, out_path, cap)) return true;
         }
         return false;
@@ -219,7 +226,9 @@ static bool linux_http_download(const char *url, const char *dst_path, void *ctx
     if (pid < 0) return false;
     if (pid == 0) {
         const char *av[] = {
-            "curl", "-4", "--http1.1", "-fsSL", "--max-time", "180",
+            "curl", "-4", "--http1.1", "-fsSL",
+            "--retry", "3", "--retry-delay", "2",
+            "--speed-limit", "1024", "--speed-time", "30",
             "-A", "ZuLauncher/0.1", "-o", dst_path, url, NULL
         };
         execvp("curl", (char *const *)av);
@@ -241,7 +250,7 @@ static bool linux_run_zc_patcher(const char *pkg_or_exe_path, const char *assets
     p.assets_root_dir = assets_dir;
     p.is_lite = opts->is_lite;
     p.full_game_mode = opts->full_game && !opts->is_lite;
-    p.official_spheres = true;
+    p.official_spheres = opts->official_spheres;
     p.width = (opts->target_w > 0) ? opts->target_w : 1200;
     p.height = (opts->target_h > 0) ? opts->target_h : 675;
     p.comp_checked = NULL;
@@ -331,7 +340,6 @@ static void *worker_thread_main(void *arg) {
                 if (patch_dir[0]) { av[ai++] = "--patch-dir";    av[ai++] = patch_dir; }
                 av[ai++] = "--userdata-dir"; av[ai++] = userdata_dir;
                 av[ai++] = "--aot-dir";      av[ai++] = aot_dir;
-                av[ai++] = "--skip-checker";
                 av[ai++] = wa->game_root;
                 av[ai] = NULL;
                 execv(runner_bin, (char *const *)av);
@@ -405,30 +413,36 @@ static bool handle_pending_action_unlocked(void) {
                 zl_ui_set_game_dir(&g_ui, picked);
             }
             break;
-        case ZL_ACTION_PICK_MOD_ZIP:
-            if (pick_dialog_linux(false, "Select Mod or Patch Archive (.zip)", g_ui.game_root, picked, sizeof(picked))) {
+        case ZL_ACTION_PICK_MOD_ARCHIVE:
+            if (pick_dialog_linux(false, "Select Mod or Patch Archive (.zip/.rar/.7z/.tar*)", g_ui.game_root, picked, sizeof(picked))) {
                 zl_ui_begin_mod_source(&g_ui, picked);
             }
             break;
         case ZL_ACTION_PICK_MOD_DIR:
-            if (pick_dialog_linux(true, "Select Mod Folder", g_ui.game_root, picked, sizeof(picked))) {
+            if (pick_dialog_linux(true, "Select Mod or Patch Folder", g_ui.game_root, picked, sizeof(picked))) {
                 zl_ui_begin_mod_source(&g_ui, picked);
             }
             break;
-        case ZL_ACTION_PICK_PATCH_DIR:
-            if (pick_dialog_linux(true, "Select Custom Patch Folder", g_ui.game_root, picked, sizeof(picked))) {
-                zl_ui_begin_mod_source(&g_ui, picked);
-                if (g_ui.modal == ZL_MODAL_MOD_CONFIRM) {
-                    g_ui.mod_kind_override = ZL_PKG_PATCH;
+        case ZL_ACTION_PICK_ZC_LOCAL_FILE: {
+            if (has_executable_in_path("zenity")) {
+                char start[ZL_PATH_MAX];
+                snprintf(start, sizeof(start), "%s/", g_ui.game_root[0] ? g_ui.game_root : ".");
+                const char *av[] = {
+                    "zenity", "--file-selection", "--title", "Select ZuCompleluxe Package", "--filename", start,
+                    "--file-filter=ZuCompleluxe Packages | *.apk *.zip *.exe *.AppImage *.tar.gz *.tgz",
+                    "--file-filter=All Files | *",
+                    NULL
+                };
+                if (run_argv_capture(av, picked, sizeof(picked))) {
+                    g_ui.zc_opts.from_local_file = true;
+                    snprintf(g_ui.zc_opts.local_pkg_path, sizeof(g_ui.zc_opts.local_pkg_path), "%s", picked);
                 }
-            }
-            break;
-        case ZL_ACTION_PICK_ZC_LOCAL_FILE:
-            if (pick_dialog_linux(false, "Select ZuCompleluxe Package (.zip / .exe / .apk)", g_ui.game_root, picked, sizeof(picked))) {
+            } else if (pick_dialog_linux(false, "Select ZuCompleluxe Package", g_ui.game_root, picked, sizeof(picked))) {
                 g_ui.zc_opts.from_local_file = true;
                 snprintf(g_ui.zc_opts.local_pkg_path, sizeof(g_ui.zc_opts.local_pkg_path), "%s", picked);
             }
             break;
+        }
         case ZL_ACTION_SETUP_SEPARATE:
             start_worker(WORK_SETUP_SEPARATE, "Separating into extras/...");
             break;
@@ -482,18 +496,144 @@ static void pick_initial_game_dir(const char *cli_dir, char *out, size_t cap) {
     snprintf(out, cap, ".");
 }
 
+static bool load_png_rgba(const char *path, uint8_t **out_rgba, int *out_w, int *out_h) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    uint8_t sig[8];
+    if (fread(sig, 1, 8, fp) != 8 || png_sig_cmp(sig, 0, 8) != 0) {
+        fclose(fp);
+        return false;
+    }
+    png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_infop info_ptr = png_ptr ? png_create_info_struct(png_ptr) : NULL;
+    if (!png_ptr || !info_ptr || setjmp(png_jmpbuf(png_ptr))) {
+        png_destroy_read_struct(png_ptr ? &png_ptr : NULL, info_ptr ? &info_ptr : NULL, NULL);
+        fclose(fp);
+        return false;
+    }
+    png_init_io(png_ptr, fp);
+    png_set_sig_bytes(png_ptr, 8);
+    png_read_info(png_ptr, info_ptr);
+
+    png_uint_32 w = png_get_image_width(png_ptr, info_ptr);
+    png_uint_32 h = png_get_image_height(png_ptr, info_ptr);
+    png_byte ctype = png_get_color_type(png_ptr, info_ptr);
+    png_byte bdepth = png_get_bit_depth(png_ptr, info_ptr);
+
+    if (bdepth == 16) png_set_strip_16(png_ptr);
+    if (ctype == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png_ptr);
+    if (ctype == PNG_COLOR_TYPE_GRAY && bdepth < 8) png_set_expand_gray_1_2_4_to_8(png_ptr);
+    if (png_get_valid(png_ptr, info_ptr, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png_ptr);
+    if (ctype == PNG_COLOR_TYPE_RGB || ctype == PNG_COLOR_TYPE_GRAY || ctype == PNG_COLOR_TYPE_PALETTE) {
+        png_set_filler(png_ptr, 0xFF, PNG_FILLER_AFTER);
+    }
+    if (ctype == PNG_COLOR_TYPE_GRAY || ctype == PNG_COLOR_TYPE_GRAY_ALPHA) {
+        png_set_gray_to_rgb(png_ptr);
+    }
+    png_read_update_info(png_ptr, info_ptr);
+
+    size_t rowbytes = png_get_rowbytes(png_ptr, info_ptr);
+    uint8_t *rgba = (uint8_t *)malloc((size_t)h * rowbytes);
+    png_bytep *rows = (png_bytep *)malloc((size_t)h * sizeof(png_bytep));
+    if (!rgba || !rows) {
+        free(rgba); free(rows);
+        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+        fclose(fp);
+        return false;
+    }
+    for (png_uint_32 y = 0; y < h; ++y) rows[y] = rgba + (size_t)y * rowbytes;
+    png_read_image(png_ptr, rows);
+    free(rows);
+    png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+    fclose(fp);
+
+    *out_rgba = rgba;
+    *out_w = (int)w;
+    *out_h = (int)h;
+    return true;
+}
+
+static bool save_png_rgba(const char *path, int w, int h, const uint8_t *rgba_bottom_up) {
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return false;
+    png_structp png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_infop info_ptr = png_ptr ? png_create_info_struct(png_ptr) : NULL;
+    if (!png_ptr || !info_ptr || setjmp(png_jmpbuf(png_ptr))) {
+        png_destroy_write_struct(png_ptr ? &png_ptr : NULL, info_ptr ? &info_ptr : NULL);
+        fclose(fp);
+        return false;
+    }
+    png_init_io(png_ptr, fp);
+    png_set_IHDR(png_ptr, info_ptr, (png_uint_32)w, (png_uint_32)h, 8,
+                 PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE,
+                 PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_write_info(png_ptr, info_ptr);
+    png_bytep *rows = (png_bytep *)malloc((size_t)h * sizeof(png_bytep));
+    if (rows) {
+        for (int y = 0; y < h; ++y) {
+            rows[y] = (png_bytep)(rgba_bottom_up + (size_t)(h - 1 - y) * (size_t)w * 4u);
+        }
+        png_write_image(png_ptr, rows);
+        free(rows);
+    }
+    png_write_end(png_ptr, NULL);
+    png_destroy_write_struct(&png_ptr, &info_ptr);
+    fclose(fp);
+    return true;
+}
+
+static void setup_launcher_icon(SDL_Window *win) {
+    char cands[5][ZL_PATH_MAX];
+    int n = 0;
+    const char *appdir = getenv("ZC_APPDIR");
+    if (!appdir || !appdir[0]) appdir = getenv("APPDIR");
+    if (appdir && appdir[0]) {
+        snprintf(cands[n++], ZL_PATH_MAX, "%s/zulauncher.png", appdir);
+        snprintf(cands[n++], ZL_PATH_MAX, "%s/usr/share/zulauncher/zulauncher.png", appdir);
+    }
+    snprintf(cands[n++], ZL_PATH_MAX, "%s/zulauncher.png", g_self_dir);
+    snprintf(cands[n++], ZL_PATH_MAX, "%s/../share/zulauncher/zulauncher.png", g_self_dir);
+    snprintf(cands[n++], ZL_PATH_MAX, "%s/ZuLauncher.AppDir/zulauncher.png", g_self_dir);
+
+    for (int i = 0; i < n; ++i) {
+        if (!zl_file_exists(cands[i])) continue;
+        uint8_t *rgba = NULL;
+        int w = 0, h = 0;
+        if (load_png_rgba(cands[i], &rgba, &w, &h) && rgba && w > 0 && h > 0) {
+            SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormatFrom(
+                rgba, w, h, 32, w * 4, SDL_PIXELFORMAT_RGBA32);
+            if (surf) {
+                SDL_SetWindowIcon(win, surf);
+                SDL_FreeSurface(surf);
+            }
+            free(rgba);
+            return;
+        }
+        free(rgba);
+    }
+}
+
 int main(int argc, char **argv) {
     const char *cli_dir = NULL;
     const char *cli_validate = NULL;
+    const char *cli_screenshot = NULL;
+    const char *cli_modal = NULL;
+    bool        cli_light = false;
 
     for (int i = 1; i < argc; ++i) {
         if ((strcmp(argv[i], "--validate") == 0) && i + 1 < argc) {
             cli_validate = argv[++i];
         } else if ((strcmp(argv[i], "--dir") == 0) && i + 1 < argc) {
             cli_dir = argv[++i];
+        } else if ((strcmp(argv[i], "--screenshot") == 0) && i + 1 < argc) {
+            cli_screenshot = argv[++i];
+        } else if ((strcmp(argv[i], "--modal") == 0) && i + 1 < argc) {
+            cli_modal = argv[++i];
+        } else if (strcmp(argv[i], "--light") == 0) {
+            cli_light = true;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("ZuLauncher %s - Multi-Edition Zuma Deluxe ModLoader & Patch Manager\n", ZL_VERSION_STR);
-            printf("Usage: %s [--dir <game_dir>] [--validate <game_dir>]\n", argv[0]);
+            printf("Usage: %s [--dir <game_dir>] [--validate <game_dir>] [--screenshot <out.png>]\n", argv[0]);
             return 0;
         }
     }
@@ -519,15 +659,18 @@ int main(int argc, char **argv) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
+    uint32_t win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+    if (cli_screenshot) win_flags |= SDL_WINDOW_HIDDEN;
+
     g_win = SDL_CreateWindow("ZuLauncher " ZL_VERSION_STR,
                              SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                             860, 620,
-                             SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+                             860, 620, win_flags);
     if (!g_win) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
         return 1;
     }
+    setup_launcher_icon(g_win);
 
     g_gl_ctx = SDL_GL_CreateContext(g_win);
     if (!g_gl_ctx) {
@@ -555,6 +698,51 @@ int main(int argc, char **argv) {
     pick_initial_game_dir(cli_dir, init_dir, sizeof(init_dir));
     zl_ui_init(&g_ui, init_dir);
     g_ui.has_storage_perm = true;
+    if (cli_light) g_ui.cfg.theme = 1;
+    if (cli_modal) {
+        if (strcmp(cli_modal, "zc") == 0) g_ui.modal = ZL_MODAL_ZC_INSTALL;
+        else if (strcmp(cli_modal, "mod") == 0) g_ui.modal = ZL_MODAL_MOD_SOURCE;
+        else if (strcmp(cli_modal, "about") == 0) g_ui.modal = ZL_MODAL_ABOUT;
+    }
+
+    if (cli_screenshot && cli_screenshot[0]) {
+        const ZlThemePalette *pal = zl_ui_palette(g_ui.cfg.theme);
+        float cr = (float)((pal->workspace_bg >> 24) & 0xFFu) / 255.0f;
+        float cg = (float)((pal->workspace_bg >> 16) & 0xFFu) / 255.0f;
+        float cb = (float)((pal->workspace_bg >>  8) & 0xFFu) / 255.0f;
+        float lw = zc_clay_gles_logical_w();
+        float lh = zc_clay_gles_logical_h();
+        for (int f = 0; f < 3; ++f) {
+            if (zc_clay_gles_begin_frame(cr, cg, cb)) {
+                Clay_SetLayoutDimensions((Clay_Dimensions){ lw, lh });
+                Clay_SetPointerState((Clay_Vector2){ -1.0f, -1.0f }, false);
+                Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, 0.016f);
+                Clay_BeginLayout();
+                zl_ui_build_clay_tree(&g_ui, lw, lh, -1.0f, -1.0f, false, 0.0f);
+                Clay_RenderCommandArray cmds = Clay_EndLayout(0.016f);
+                zc_clay_gles_render_commands(cmds);
+                if (f == 2) {
+                    int pw = 0, ph = 0;
+                    SDL_GL_GetDrawableSize(g_win, &pw, &ph);
+                    if (pw > 0 && ph > 0) {
+                        uint8_t *px = (uint8_t *)malloc((size_t)pw * (size_t)ph * 4u);
+                        if (px) {
+                            glFinish();
+                            glReadPixels(0, 0, pw, ph, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                            save_png_rgba(cli_screenshot, pw, ph, px);
+                            free(px);
+                        }
+                    }
+                }
+                zc_clay_gles_end_frame();
+            }
+        }
+        zc_clay_gles_shutdown();
+        SDL_GL_DeleteContext(g_gl_ctx);
+        SDL_DestroyWindow(g_win);
+        SDL_Quit();
+        return 0;
+    }
 
     bool running = true;
     float mx = 0.0f, my = 0.0f;

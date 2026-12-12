@@ -185,6 +185,7 @@ bundle_safe_libs "$APPDIR/usr/lib" \
 
 extract_ico_to_png "$REPO_ROOT/res/app.ico" "$APPDIR/zulauncher.png"
 cp "$APPDIR/zulauncher.png" "$APPDIR/.DirIcon"
+cp "$APPDIR/zulauncher.png" "$APPDIR/usr/share/zulauncher/zulauncher.png"
 
 cat > "$APPDIR/zulauncher.desktop" <<'EOF'
 [Desktop Entry]
@@ -240,12 +241,12 @@ int main(int argc, char **argv) {
     return 127;
 }
 EOF
-gcc -O2 -Wl,-z,relro,-z,now "$BUILD_BASE/AppRun.c" -o "$APPDIR/AppRun"
+gcc -O2 -s -Wl,-z,relro,-z,now "$BUILD_BASE/AppRun.c" -o "$APPDIR/AppRun"
 rm -f "$BUILD_BASE/AppRun.c"
 chmod 0755 "$APPDIR/AppRun"
 
 RUNTIME_BIN="$(ensure_appimage_runtime)"
-mksquashfs "$APPDIR" "$SQUASH" -root-owned -noappend -no-xattrs -comp gzip -b 131072 >/dev/null
+mksquashfs "$APPDIR" "$SQUASH" -root-owned -noappend -comp zstd -Xcompression-level 12 -b 256K >/dev/null
 cat "$RUNTIME_BIN" "$SQUASH" > "$TMP_APPIMAGE"
 chmod 0755 "$TMP_APPIMAGE"
 cp "$TMP_APPIMAGE" "$OUT_APPIMAGE"

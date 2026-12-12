@@ -16,6 +16,7 @@ extern "C" {
 typedef enum {
     ZL_MODAL_NONE = 0,
     ZL_MODAL_NEARBY_ZUMA,
+    ZL_MODAL_MOD_SOURCE,
     ZL_MODAL_MOD_CONFIRM,
     ZL_MODAL_ZC_INSTALL,
     ZL_MODAL_PROGRESS,
@@ -25,9 +26,9 @@ typedef enum {
 typedef enum {
     ZL_ACTION_NONE = 0,
     ZL_ACTION_PICK_ZUMA_DIR,
-    ZL_ACTION_PICK_MOD_ZIP,
+    ZL_ACTION_PICK_MOD_ARCHIVE,
     ZL_ACTION_PICK_MOD_DIR,
-    ZL_ACTION_PICK_PATCH_DIR,
+    ZL_ACTION_PICK_MOD_UNIFIED,
     ZL_ACTION_PICK_ZC_LOCAL_FILE,
     ZL_ACTION_SETUP_SEPARATE,
     ZL_ACTION_RUN_ZC_INSTALL,
@@ -57,6 +58,8 @@ typedef struct {
     float              patches_scroll_y;
     float              mods_content_h;
     float              patches_content_h;
+    float              mods_view_h;
+    float              patches_view_h;
     bool               pointer_down;
 
     /* Modals */

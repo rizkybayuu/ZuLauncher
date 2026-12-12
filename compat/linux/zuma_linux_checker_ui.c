@@ -1,6 +1,7 @@
 #include "zuma_linux_checker_ui.h"
 #include "zc_clay_gles.h"
 #include "../common/zc_platform.h"
+#include "../common/zc_vfs.h"
 #include "zuma_abi.h"
 #include "zc_font_atlas_ft.h"
 
@@ -137,6 +138,15 @@ static Clay_Color zdc_blend(Clay_Color fg, Clay_Color bg, float alpha) {
 
 static int file_exists_ci_rel(const char *dir, const char *sub_dir, const char *filename,
                               char *out_abs, size_t out_sz) {
+    char vfs_rel[1024];
+    if (sub_dir && sub_dir[0]) snprintf(vfs_rel, sizeof(vfs_rel), "%s/%s", sub_dir, filename);
+    else snprintf(vfs_rel, sizeof(vfs_rel), "%s", filename);
+    char vfs_out[1024];
+    if (zc_vfs_resolve_file(dir, vfs_rel, vfs_out, sizeof(vfs_out))) {
+        if (out_abs && out_sz > 0) snprintf(out_abs, out_sz, "%s", vfs_out);
+        return 1;
+    }
+
     char dpath[1152];
     if (sub_dir && sub_dir[0]) snprintf(dpath, sizeof(dpath), "%s/%s", dir, sub_dir);
     else snprintf(dpath, sizeof(dpath), "%s", dir);
@@ -495,18 +505,41 @@ static void update_compmask_str(char *buf, size_t cap) {
     }
 }
 
+static void mkdir_p_chk(const char *dir) {
+    char tmp[1280];
+    snprintf(tmp, sizeof(tmp), "%s", dir);
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+}
+
 static void save_conf_sidecars(const char *game_dir, int is_lite) {
-    char conf_path[1280], legacy_path[1280] = {0};
-    int has_ini = file_exists_ci_rel(game_dir, "properties", "zucomplexconf.ini", conf_path, sizeof(conf_path));
+    char conf_path[1280], read_ini_path[1280] = {0}, legacy_path[1280] = {0};
+    int has_ini = file_exists_ci_rel(game_dir, "properties", "zucomplexconf.ini", read_ini_path, sizeof(read_ini_path));
     int has_inf = file_exists_ci_rel(game_dir, "properties", "zucomplexconf.inf", legacy_path, sizeof(legacy_path));
-    if (!has_ini) {
+    snprintf(conf_path, sizeof(conf_path), "%s", read_ini_path);
+    char write_path[1280] = {0};
+    if (zc_vfs_resolve_write_path(game_dir, "properties/zucomplexconf.ini", write_path, sizeof(write_path))) {
+        char *sl = strrchr(write_path, '/');
+        if (sl && sl > write_path) {
+            *sl = '\0';
+            mkdir_p_chk(write_path);
+            *sl = '/';
+        }
+        snprintf(conf_path, sizeof(conf_path), "%s", write_path);
+    } else if (!has_ini) {
         char prop_dir[1152];
         snprintf(prop_dir, sizeof(prop_dir), "%s/properties", game_dir);
         mkdir(prop_dir, 0755);
         snprintf(conf_path, sizeof(conf_path), "%s/zucomplexconf.ini", prop_dir);
     }
 
-    FILE *in = fopen(has_ini ? conf_path : (has_inf ? legacy_path : conf_path), "r");
+    FILE *in = fopen(has_ini ? read_ini_path : (has_inf ? legacy_path : conf_path), "r");
     char *kept = (char *)calloc(1, 65536);
     size_t kpos = 0;
     if (in && kept) {
@@ -575,6 +608,7 @@ static void save_conf_sidecars(const char *game_dir, int is_lite) {
             fprintf(out, "%s=%d\n", g_chk_mods[i].filename, g_chk_mods[i].enabled ? 1 : 0);
         }
         fclose(out);
+        zc_vfs_invalidate_cache();
         if (!has_ini && has_inf && legacy_path[0]) {
             unlink(legacy_path);
         }

@@ -94,6 +94,11 @@ bool zl_prepare_launch_plan(
         zl_path_join(out_plan->mod_dir, sizeof(out_plan->mod_dir), base, cfg->selected_mod);
     }
 
+    if (rep->state != ZL_STATE_VANILLA) {
+        if (logger) logger("[ERROR] Separate patched root files into extras/ before launching.", log_ctx);
+        return false;
+    }
+
     bool need_overlay = (cfg->selected_mod[0] != '\0') || (cfg->selected_patch[0] != '\0');
     if (!need_overlay) {
         /* Clean Vanilla launch directly in ./ */

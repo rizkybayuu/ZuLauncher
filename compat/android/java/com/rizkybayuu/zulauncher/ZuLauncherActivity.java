@@ -345,23 +345,19 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         if ("GRANT_STORAGE".equals(cmd)) {
             requestStoragePerm();
         } else if ("PICK_ZUMA_DIR".equals(cmd)) {
-            showFsPicker(LauncherNative.nativeGetGameDir(), true, null, new PathCallback() {
+            showFsPicker(LauncherNative.nativeGetGameDir(), true, false, null, new PathCallback() {
                 @Override public void onPicked(String p) {
                     LauncherNative.nativeSetGameDir(p);
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LAST_DIR, p).apply();
                     activeRenderUntilMs = System.currentTimeMillis() + 500L;
                 }
             });
-        } else if ("PICK_MOD_DIR".equals(cmd) || "PICK_PATCH_DIR".equals(cmd)) {
-            showFsPicker(Environment.getExternalStorageDirectory().getAbsolutePath(), true, null, new PathCallback() {
-                @Override public void onPicked(String p) {
-                    LauncherNative.nativeBeginModSource(p);
-                    activeRenderUntilMs = System.currentTimeMillis() + 500L;
-                }
-            });
-        } else if ("PICK_MOD_ZIP".equals(cmd)) {
+        } else if ("PICK_MOD_UNIFIED".equals(cmd) || "PICK_MOD_DIR".equals(cmd) ||
+                   "PICK_PATCH_DIR".equals(cmd) || "PICK_MOD_ZIP".equals(cmd)) {
             showFsPicker(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
-                    false, new String[] { ".zip" }, new PathCallback() {
+                    true, true,
+                    new String[] { ".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2" },
+                    new PathCallback() {
                         @Override public void onPicked(String p) {
                             LauncherNative.nativeBeginModSource(p);
                             activeRenderUntilMs = System.currentTimeMillis() + 500L;
@@ -369,7 +365,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                     });
         } else if ("PICK_ZC_FILE".equals(cmd)) {
             showFsPicker(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
-                    false, new String[] { ".zip", ".exe", ".apk" }, new PathCallback() {
+                    false, true, new String[] { ".zip", ".exe", ".apk" }, new PathCallback() {
                         @Override public void onPicked(String p) {
                             LauncherNative.nativeSetZcLocalPkg(p);
                             activeRenderUntilMs = System.currentTimeMillis() + 500L;
@@ -416,8 +412,8 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         void onPicked(String path);
     }
 
-    private void showFsPicker(final String startPath, final boolean foldersOnly,
-                              final String[] exts, final PathCallback cb) {
+    private void showFsPicker(final String startPath, final boolean allowFolderSelect,
+                              final boolean allowFiles, final String[] exts, final PathCallback cb) {
         if (!hasStoragePerm()) {
             requestStoragePerm();
             return;
@@ -440,7 +436,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                 if (f.getName().startsWith(".")) continue;
                 if (f.isDirectory()) {
                     items.add(f);
-                } else if (!foldersOnly) {
+                } else if (allowFiles) {
                     if (exts == null) {
                         items.add(f);
                     } else {
@@ -465,19 +461,20 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         }
 
         AlertDialog.Builder b = new AlertDialog.Builder(this);
-        b.setTitle((foldersOnly ? "Select Folder: " : "Select File: ") + cur.getAbsolutePath());
+        b.setTitle((allowFolderSelect && allowFiles ? "Select Archive or Folder: "
+                : (allowFolderSelect ? "Select Folder: " : "Select File: ")) + cur.getAbsolutePath());
         b.setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
             @Override
             public void onClick(DialogInterface dialog, int which) {
                 File chosen = targets.get(which);
                 if (chosen.isDirectory()) {
-                    showFsPicker(chosen.getAbsolutePath(), foldersOnly, exts, cb);
+                    showFsPicker(chosen.getAbsolutePath(), allowFolderSelect, allowFiles, exts, cb);
                 } else {
                     cb.onPicked(chosen.getAbsolutePath());
                 }
             }
         });
-        if (foldersOnly) {
+        if (allowFolderSelect) {
             b.setPositiveButton("Use This Folder", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) {
                     cb.onPicked(cur.getAbsolutePath());

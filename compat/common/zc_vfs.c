@@ -286,11 +286,9 @@ static const char *normalize_vfs_rel(const char *rel_path, char *buf, size_t cap
 
 static int is_patch_priority_rel(const char *rel) {
     if (strcasecmp(rel, "modules") == 0 || ci_starts_with_local(rel, "modules/")) return 1;
-    if (strcasecmp(rel, "imagescustomres") == 0 || ci_starts_with_local(rel, "imagescustomres/")) return 1;
     if (strcasecmp(rel, "properties/zucomplexconf.ini") == 0 ||
         strcasecmp(rel, "properties/zucomplexconf.inf") == 0 ||
-        strcasecmp(rel, "properties/resources_extra.xml") == 0 ||
-        strcasecmp(rel, "properties/layout.xml") == 0) return 1;
+        strcasecmp(rel, "properties/resources_extra.xml") == 0) return 1;
     size_t nl = strlen(rel);
     if (nl > 4 && strcasecmp(rel + nl - 4, ".exe") == 0 && !strchr(rel, '/')) return 1;
     return 0;

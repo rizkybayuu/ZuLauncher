@@ -9,6 +9,7 @@
 #include "zc_proc_assets.h"
 #include "zc_curv.h"
 #include "zc_ico_extract.h"
+#include "zc_android_image_scaler.h"
 #include "zuma_abi.h"
 
 #include <stdio.h>
@@ -184,19 +185,88 @@ bool zl_win_inproc_patch_stage(
     probe_procedural_donors(stage_dir);
 
     if (assets_dir && assets_dir[0] && zl_dir_exists(assets_dir)) {
-        char mod_src[ZL_PATH_MAX], mod_dst[ZL_PATH_MAX];
-        zl_path_join(mod_src, sizeof(mod_src), assets_dir, "modules");
-        zl_path_join(mod_dst, sizeof(mod_dst), stage_dir, "modules");
-        copy_subtree_if_present(mod_src, mod_dst);
-
         char po_src[ZL_PATH_MAX];
         zl_path_join(po_src, sizeof(po_src), assets_dir, "patch-only");
         copy_subtree_if_present(po_src, stage_dir);
 
+        /* Replicate tut_mouse_r_.jpg -> tut_mouse_m_.jpg */
+        char mr_p[ZL_PATH_MAX], mm_p[ZL_PATH_MAX];
+        if (zl_resolve_ci_file(stage_dir, "images/tut_mouse_r_.jpg", mr_p, sizeof(mr_p))) {
+            zl_path_join(mm_p, sizeof(mm_p), stage_dir, "images/tut_mouse_m_.jpg");
+            zl_copy_file(mr_p, mm_p);
+        }
+
         if (opts->full_game && !opts->is_lite) {
             char fg_src[ZL_PATH_MAX];
             zl_path_join(fg_src, sizeof(fg_src), assets_dir, "full-game");
+            /* Clean Vanilla level subdirectories overwritten by Full-Game levels before copy */
+            char fg_lvls[ZL_PATH_MAX], stg_lvls[ZL_PATH_MAX];
+            zl_path_join(fg_lvls, sizeof(fg_lvls), fg_src, "levels");
+            zl_path_join(stg_lvls, sizeof(stg_lvls), stage_dir, "levels");
+            if (zl_dir_exists(fg_lvls) && zl_dir_exists(stg_lvls)) {
+                char pat[ZL_PATH_MAX];
+                zl_path_join(pat, sizeof(pat), fg_lvls, "*");
+                WIN32_FIND_DATAA fd;
+                HANDLE h = FindFirstFileA(pat, &fd);
+                if (h != INVALID_HANDLE_VALUE) {
+                    do {
+                        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+                        if (zl_stricmp(fd.cFileName, "perm_thumbnails") == 0) continue;
+                        char sub[ZL_PATH_MAX];
+                        zl_path_join(sub, sizeof(sub), stg_lvls, fd.cFileName);
+                        if (zl_dir_exists(sub)) zl_rm_tree(sub);
+                    } while (FindNextFileA(h, &fd));
+                    FindClose(h);
+                }
+            }
             copy_subtree_if_present(fg_src, stage_dir);
+        }
+    }
+
+    bool full_mode = opts->full_game && !opts->is_lite;
+    zc_android_generate_procedural_retail_assets(stage_dir, NULL, inproc_zc_log);
+    zc_android_generate_dialog_button_locked(stage_dir, inproc_zc_log);
+    zc_android_generate_advtemple5_tut(stage_dir, inproc_zc_log);
+    zc_android_generate_badotz_extra(stage_dir, inproc_zc_log);
+    if (!opts->official_spheres && !full_mode) {
+        zc_android_generate_legacy_balls(stage_dir, NULL, inproc_zc_log);
+    }
+    zc_android_generate_powerups(stage_dir, NULL, inproc_zc_log);
+    zc_android_generate_resources_extra_xml(stage_dir, opts->is_lite, full_mode, tw, th, NULL, inproc_zc_log);
+
+    if (tw != 640 || th != 480) {
+        zc_android_generate_custom_menubar(stage_dir, tw, th, inproc_zc_log);
+        zc_android_generate_scaled_ui_assets(stage_dir, tw, th, full_mode, inproc_zc_log);
+    }
+    if (!full_mode) {
+        if (!zc_android_generate_populated_layout_xml(stage_dir, exe_path, tw, th, inproc_zc_log)) {
+            if (logger) logger("[WARN] Populated layout.xml fallback skipped.", log_ctx);
+        }
+    }
+
+    if (assets_dir && assets_dir[0] && zl_dir_exists(assets_dir)) {
+        static const char *const kSidecars[21] = {
+            "zumadllchecker.dll", "zumacustommap.dll", "zumacplxcredit.dll",
+            "zumatestingkit.dll", "zumadisplay.dll", "zumareshandler.dll",
+            "zumapriority.dll", "zumablends.dll", "zumapathattr.dll",
+            "zumaextraoption.dll", "zumacolorblind.dll", "zumaerrorreport.dll",
+            "zumaextraskin.dll", "zumacustompath.dll", "zumacolorramp.dll",
+            "zumawebploader.dll", "zumawebpplayer.dll", "zumaoverlay.dll",
+            "zumatransition.dll", "zumaextracurve.dll", "zumaextracolor.dll"
+        };
+        char mod_src_dir[ZL_PATH_MAX], mod_dst_dir[ZL_PATH_MAX];
+        zl_path_join(mod_src_dir, sizeof(mod_src_dir), assets_dir, "modules");
+        zl_path_join(mod_dst_dir, sizeof(mod_dst_dir), stage_dir, "modules");
+        if (zl_dir_exists(mod_src_dir)) {
+            zl_mkdir_p(mod_dst_dir);
+            for (int i = 0; i < 21; ++i) {
+                bool full_only = (i >= 15 && i <= 18);
+                if (opts->is_lite && full_only) continue;
+                char sdll[ZL_PATH_MAX], ddll[ZL_PATH_MAX];
+                zl_path_join(sdll, sizeof(sdll), mod_src_dir, kSidecars[i]);
+                zl_path_join(ddll, sizeof(ddll), mod_dst_dir, kSidecars[i]);
+                if (zl_file_exists(sdll)) zl_copy_file(sdll, ddll);
+            }
         }
     }
 

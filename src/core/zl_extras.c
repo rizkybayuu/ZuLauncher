@@ -85,11 +85,14 @@ static void scan_bucket(const char *bucket_dir, ZlExtraItem *arr, int *out_cnt, 
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
             if (fd.cFileName[0] == '.') continue;
             if (*out_cnt >= ZL_MAX_ITEMS) break;
-            ZlExtraItem *it = &arr[(*out_cnt)++];
-            memset(it, 0, sizeof(*it));
-            snprintf(it->name, sizeof(it->name), "%s", fd.cFileName);
-            zl_path_join(it->dir_path, sizeof(it->dir_path), bucket_dir, fd.cFileName);
-            inspect_extra_item(it, is_patch);
+            ZlExtraItem item;
+            memset(&item, 0, sizeof(item));
+            snprintf(item.name, sizeof(item.name), "%s", fd.cFileName);
+            zl_path_join(item.dir_path, sizeof(item.dir_path), bucket_dir, fd.cFileName);
+            inspect_extra_item(&item, is_patch);
+            if (item.file_count > 0) {
+                arr[(*out_cnt)++] = item;
+            }
         } while (FindNextFileA(h, &fd));
         FindClose(h);
     }
@@ -102,11 +105,14 @@ static void scan_bucket(const char *bucket_dir, ZlExtraItem *arr, int *out_cnt, 
             char sub[ZL_PATH_MAX];
             zl_path_join(sub, sizeof(sub), bucket_dir, de->d_name);
             if (!zl_dir_exists(sub)) continue;
-            ZlExtraItem *it = &arr[(*out_cnt)++];
-            memset(it, 0, sizeof(*it));
-            snprintf(it->name, sizeof(it->name), "%.127s", de->d_name);
-            snprintf(it->dir_path, sizeof(it->dir_path), "%s", sub);
-            inspect_extra_item(it, is_patch);
+            ZlExtraItem item;
+            memset(&item, 0, sizeof(item));
+            snprintf(item.name, sizeof(item.name), "%.127s", de->d_name);
+            snprintf(item.dir_path, sizeof(item.dir_path), "%s", sub);
+            inspect_extra_item(&item, is_patch);
+            if (item.file_count > 0) {
+                arr[(*out_cnt)++] = item;
+            }
         }
         closedir(d);
     }

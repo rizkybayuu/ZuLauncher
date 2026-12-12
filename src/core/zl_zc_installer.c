@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "zl_zc_installer.h"
+#include "zl_archive.h"
 #include "zl_migrator.h"
 #include "zl_validator.h"
 #include "zl_version.h"
@@ -9,6 +10,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+static uint16_t zc_rd16(const uint8_t *p) {
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static uint32_t zc_rd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
 
 static bool ci_contains(const char *hay, const char *needle) {
     if (!hay || !needle || !needle[0]) return false;
@@ -23,8 +46,19 @@ static bool ci_contains(const char *hay, const char *needle) {
 }
 
 static bool ci_ends_with(const char *s, const char *ext) {
+    if (!s || !ext) return false;
     size_t sl = strlen(s), el = strlen(ext);
     return sl >= el && zl_stricmp(s + sl - el, ext) == 0;
+}
+
+static bool ci_starts_with(const char *s, const char *p) {
+    if (!s || !p) return false;
+    size_t pl = strlen(p);
+    if (strlen(s) < pl) return false;
+    for (size_t i = 0; i < pl; ++i) {
+        if (tolower((unsigned char)s[i]) != tolower((unsigned char)p[i])) return false;
+    }
+    return true;
 }
 
 static const char *extract_json_str_after(const char *p, const char *key, char *out, size_t cap, const char **out_next) {
@@ -63,7 +97,7 @@ bool zl_pick_release_asset_url(
 
     int best_score = -1;
     char best_url[1024] = { 0 };
-    const char *keys[] = { "\"browser_download_url\"", "\"direct_asset_url\"" };
+    const char *keys[] = { "\"browser_download_url\"", "\"direct_asset_url\"", "\"url\"" };
 
     for (size_t ki = 0; ki < sizeof(keys) / sizeof(keys[0]); ++ki) {
         const char *cur = release_json;
@@ -71,9 +105,13 @@ bool zl_pick_release_asset_url(
         const char *next = NULL;
         while (extract_json_str_after(cur, keys[ki], url, sizeof(url), &next) != NULL) {
             cur = next;
+            if (strncmp(url, "http", 4) != 0) continue;
             const char *slash = strrchr(url, '/');
             const char *fname = slash ? (slash + 1) : url;
             if (ci_ends_with(fname, ".asc") || ci_contains(fname, "SHA256SUMS") || ci_contains(fname, "KEYS")) {
+                continue;
+            }
+            if (!ci_ends_with(fname, ".zip") && !ci_ends_with(fname, ".tar.gz")) {
                 continue;
             }
             int score = 0;
@@ -84,12 +122,15 @@ bool zl_pick_release_asset_url(
             if (prefer_windows_zip && ci_contains(fname, "windows") && ci_ends_with(fname, ".zip")) {
                 score += 100;
             } else if (!prefer_windows_zip && ci_contains(fname, "android") && ci_ends_with(fname, ".zip")) {
+                score += 110;
+            } else if (ci_contains(fname, "android") && ci_ends_with(fname, ".zip")) {
                 score += 90;
             } else if (ci_contains(fname, "windows") && ci_ends_with(fname, ".zip")) {
                 score += 80;
-            } else if (ci_contains(fname, "android") && ci_ends_with(fname, ".zip")) {
-                score += 70;
+            } else if (ci_contains(fname, "linux") && ci_ends_with(fname, ".tar.gz")) {
+                score += 60;
             }
+            if (ki == 2) score -= 5;
             if (score > best_score) {
                 best_score = score;
                 snprintf(best_url, sizeof(best_url), "%s", url);
@@ -102,46 +143,381 @@ bool zl_pick_release_asset_url(
     return true;
 }
 
-static bool extract_assets_from_apk_or_exe(const char *bin_path, const char *assets_dst, const char *exe_copy_dst, zl_log_fn logger, void *log_ctx) {
-    ZlZipArchive z;
-    if (!zl_zip_open(bin_path, &z)) {
-        if (logger) logger("[ERROR] Unable to open archive/executable overlay ZIP.", log_ctx);
+static bool extract_tag_from_github_web(const char *html, char *out_tag, size_t cap) {
+    if (!html || !out_tag || cap == 0) return false;
+    out_tag[0] = '\0';
+    const char *p = strstr(html, "/releases/tag/");
+    if (!p) return false;
+    p += 14;
+    size_t i = 0;
+    while (p[i] && p[i] != '"' && p[i] != '?' && p[i] != '#' && p[i] != '/' && p[i] != '<' && i + 1 < cap) {
+        out_tag[i] = p[i];
+        i++;
+    }
+    out_tag[i] = '\0';
+    return i > 1 && out_tag[0] == 'v';
+}
+
+/* ---------- Pure-C PE .rsrc RT_RCDATA & ZCZL Decompressor ---------- */
+
+static const char *rcdata_id_to_relpath(uint16_t id) {
+    switch (id) {
+        case 2001: return "modules/zumadllchecker.dll";
+        case 2004: return "modules/zumaextracurve.dll";
+        case 2005: return "modules/zumaextracolor.dll";
+        case 2006: return "modules/zumacustommap.dll";
+        case 2007: return "modules/zumacplxcredit.dll";
+        case 2008: return "modules/zumatestingkit.dll";
+        case 2009: return "modules/zumadisplay.dll";
+        case 2010: return "modules/zumareshandler.dll";
+        case 2011: return "modules/zumapriority.dll";
+        case 2012: return "modules/zumapathattr.dll";
+        case 2014: return "modules/zumablends.dll";
+        case 2016: return "modules/zumaextraoption.dll";
+        case 2017: return "modules/zumacolorblind.dll";
+        case 2018: return "modules/zumaerrorreport.dll";
+        case 2019: return "modules/zumaextraskin.dll";
+        case 2020: return "modules/zumacustompath.dll";
+        case 2021: return "modules/zumacolorramp.dll";
+
+        case 2100: return "patch-only/properties/layout.xml";
+        case 2101: return "patch-only/properties/overlay.xml";
+        case 2102: return "patch-only/properties/transitions.xml";
+
+        case 2201: return "patch-only/images/baBallBlack.gif";
+        case 2202: return "patch-only/images/baBallCream.gif";
+        case 2203: return "patch-only/images/baBallCyan.gif";
+        case 2204: return "patch-only/images/baBallNavy.gif";
+        case 2205: return "patch-only/images/baBallOrange.gif";
+        case 2215: return "patch-only/images/baBallBrown.gif";
+        case 2216: return "patch-only/images/_baSymbol.jpg";
+        case 2217: return "patch-only/images/_baDotSymbol.jpg";
+        case 2218: return "patch-only/images/zumacompleluxelogo.png";
+        default:   return NULL;
+    }
+}
+
+typedef struct {
+    uint32_t va;
+    uint32_t vsize;
+    uint32_t raw_off;
+    uint32_t raw_sz;
+} PeSecSpan;
+
+static bool pe_rva_to_off(const PeSecSpan *secs, int nsec, uint32_t rva, uint32_t *out_off) {
+    for (int i = 0; i < nsec; ++i) {
+        uint32_t span = secs[i].vsize > secs[i].raw_sz ? secs[i].vsize : secs[i].raw_sz;
+        if (rva >= secs[i].va && rva < secs[i].va + span) {
+            uint32_t delta = rva - secs[i].va;
+            if (delta < secs[i].raw_sz) {
+                *out_off = secs[i].raw_off + delta;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool extract_pe_rcdata_assets(const char *exe_path, const char *assets_dst, zl_log_fn logger, void *log_ctx) {
+    FILE *fp = fopen(exe_path, "rb");
+    if (!fp) return false;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return false; }
+    long fsz_l = ftell(fp);
+    if (fsz_l < 0x100) { fclose(fp); return false; }
+    uint64_t file_sz = (uint64_t)fsz_l;
+    rewind(fp);
+
+    size_t hdr_read = (file_sz < 65536u) ? (size_t)file_sz : 65536u;
+    uint8_t *hdr = (uint8_t *)malloc(hdr_read);
+    if (!hdr || fread(hdr, 1, hdr_read, fp) != hdr_read) {
+        free(hdr); fclose(fp); return false;
+    }
+    if (hdr[0] != 'M' || hdr[1] != 'Z') { free(hdr); fclose(fp); return false; }
+
+    uint32_t pe_off = zc_rd32(hdr + 0x3C);
+    if ((uint64_t)pe_off + 24u > hdr_read || memcmp(hdr + pe_off, "PE\0\0", 4) != 0) {
+        free(hdr); fclose(fp); return false;
+    }
+
+    uint16_t nsec = zc_rd16(hdr + pe_off + 6);
+    uint16_t opt_sz = zc_rd16(hdr + pe_off + 20);
+    size_t opt_off = pe_off + 24u;
+    if (opt_off + opt_sz > hdr_read || opt_sz < 120u) {
+        free(hdr); fclose(fp); return false;
+    }
+
+    uint16_t magic = zc_rd16(hdr + opt_off);
+    size_t dd_off = (magic == 0x020Bu) ? (opt_off + 112u) : (opt_off + 96u);
+    if (dd_off + 3u * 8u > opt_off + opt_sz) { free(hdr); fclose(fp); return false; }
+
+    uint32_t rsrc_rva = zc_rd32(hdr + dd_off + 2u * 8u);
+    uint32_t rsrc_dd_sz = zc_rd32(hdr + dd_off + 2u * 8u + 4u);
+    if (rsrc_rva == 0 || rsrc_dd_sz < 16u) { free(hdr); fclose(fp); return false; }
+
+    PeSecSpan secs[64];
+    int sec_cnt = (nsec < 64) ? nsec : 64;
+    size_t sec_tbl = opt_off + opt_sz;
+    if (sec_tbl + (size_t)sec_cnt * 40u > hdr_read) { free(hdr); fclose(fp); return false; }
+    for (int i = 0; i < sec_cnt; ++i) {
+        const uint8_t *s = hdr + sec_tbl + (size_t)i * 40u;
+        secs[i].va = zc_rd32(s + 12);
+        secs[i].vsize = zc_rd32(s + 8);
+        secs[i].raw_sz = zc_rd32(s + 16);
+        secs[i].raw_off = zc_rd32(s + 20);
+    }
+    free(hdr);
+
+    /* Find the section holding rsrc_rva and read ONLY that section into RAM */
+    int rsec = -1;
+    for (int i = 0; i < sec_cnt; ++i) {
+        uint32_t span = secs[i].vsize > secs[i].raw_sz ? secs[i].vsize : secs[i].raw_sz;
+        if (rsrc_rva >= secs[i].va && rsrc_rva < secs[i].va + span) {
+            rsec = i;
+            break;
+        }
+    }
+    if (rsec < 0 || secs[rsec].raw_sz < 16u ||
+        (uint64_t)secs[rsec].raw_off + (uint64_t)secs[rsec].raw_sz > file_sz ||
+        secs[rsec].raw_sz > 64u * 1024u * 1024u) {
+        fclose(fp);
         return false;
     }
 
-    bool got_assets = false;
-    for (size_t i = 0; i < z.count; ++i) {
-        const ZlZipEntry *e = &z.entries[i];
-        if (e->is_dir) continue;
-        const char *rel = e->name;
-        if (!zl_path_is_safe_rel(rel)) continue;
+    size_t sec_sz = (size_t)secs[rsec].raw_sz;
+    uint8_t *rbuf = (uint8_t *)malloc(sec_sz);
+    if (!rbuf || fseek(fp, (long)secs[rsec].raw_off, SEEK_SET) != 0 ||
+        fread(rbuf, 1, sec_sz, fp) != sec_sz) {
+        free(rbuf); fclose(fp); return false;
+    }
+    fclose(fp);
 
-        /* Normalize both ZuCompleluxe.exe overlay (modules/, assets/) and ZuCompleluxe.apk (assets/modules/, assets/...) */
-        const char *dst_rel = NULL;
-        if (strncmp(rel, "assets/", 7) == 0) {
-            dst_rel = rel + 7;
-        } else if (strncmp(rel, "modules/", 8) == 0) {
-            dst_rel = rel;
+    uint32_t rsrc_in_sec = rsrc_rva - secs[rsec].va;
+    if ((size_t)rsrc_in_sec + 16u > sec_sz) { free(rbuf); return false; }
+
+    /* Level 1: Find RT_RCDATA (Type ID = 10) */
+    uint16_t l1_named = zc_rd16(rbuf + rsrc_in_sec + 12);
+    uint16_t l1_ids   = zc_rd16(rbuf + rsrc_in_sec + 14);
+    size_t l1_ent_off = (size_t)rsrc_in_sec + 16u + (size_t)l1_named * 8u;
+    uint32_t rcdata_sub_off = 0;
+    bool found_rcdata = false;
+    for (uint16_t i = 0; i < l1_ids; ++i) {
+        size_t eo = l1_ent_off + (size_t)i * 8u;
+        if (eo + 8u > sec_sz) break;
+        uint32_t name = zc_rd32(rbuf + eo);
+        uint32_t off  = zc_rd32(rbuf + eo + 4);
+        if ((name & 0x80000000u) == 0 && (name & 0xFFFFu) == 10u && (off & 0x80000000u) != 0) {
+            rcdata_sub_off = rsrc_in_sec + (off & 0x7FFFFFFFu);
+            found_rcdata = true;
+            break;
         }
-        if (!dst_rel || !dst_rel[0]) continue;
+    }
+    if (!found_rcdata || (size_t)rcdata_sub_off + 16u > sec_sz) { free(rbuf); return false; }
 
-        uint8_t *buf = NULL;
-        size_t sz = 0;
-        if (zl_zip_extract_entry_mem(&z, e, &buf, &sz)) {
-            char dst[ZL_PATH_MAX];
-            zl_path_join(dst, sizeof(dst), assets_dst, dst_rel);
-            if (zl_write_bytes(dst, buf, sz)) {
-                got_assets = true;
+    /* Level 2: Enumerate integer RCDATA IDs */
+    uint16_t l2_named = zc_rd16(rbuf + rcdata_sub_off + 12);
+    uint16_t l2_ids   = zc_rd16(rbuf + rcdata_sub_off + 14);
+    size_t l2_ent_off = (size_t)rcdata_sub_off + 16u + (size_t)l2_named * 8u;
+    int extracted = 0;
+
+    for (uint16_t i = 0; i < l2_ids; ++i) {
+        size_t eo = l2_ent_off + (size_t)i * 8u;
+        if (eo + 8u > sec_sz) break;
+        uint32_t name = zc_rd32(rbuf + eo);
+        uint32_t off  = zc_rd32(rbuf + eo + 4);
+        if ((name & 0x80000000u) != 0) continue;
+        uint16_t res_id = (uint16_t)(name & 0xFFFFu);
+        const char *rel = rcdata_id_to_relpath(res_id);
+        if (!rel) continue;
+
+        uint32_t data_entry_off = 0;
+        if ((off & 0x80000000u) != 0) {
+            uint32_t l3_off = rsrc_in_sec + (off & 0x7FFFFFFFu);
+            if ((size_t)l3_off + 24u > sec_sz) continue;
+            uint16_t l3_cnt = (uint16_t)(zc_rd16(rbuf + l3_off + 12) + zc_rd16(rbuf + l3_off + 14));
+            if (l3_cnt == 0) continue;
+            uint32_t d_off = zc_rd32(rbuf + l3_off + 16u + 4u);
+            if (d_off & 0x80000000u) continue;
+            data_entry_off = rsrc_in_sec + d_off;
+        } else {
+            data_entry_off = rsrc_in_sec + off;
+        }
+        if ((size_t)data_entry_off + 16u > sec_sz) continue;
+
+        uint32_t data_rva = zc_rd32(rbuf + data_entry_off);
+        uint32_t data_sz  = zc_rd32(rbuf + data_entry_off + 4);
+        uint32_t data_off = 0;
+        if (data_sz == 0 || !pe_rva_to_off(secs, sec_cnt, data_rva, &data_off) ||
+            data_off < secs[rsec].raw_off ||
+            (uint64_t)(data_off - secs[rsec].raw_off) + (uint64_t)data_sz > sec_sz) {
+            continue;
+        }
+
+        const uint8_t *payload = rbuf + (data_off - secs[rsec].raw_off);
+        char dst[ZL_PATH_MAX];
+        zl_path_join(dst, sizeof(dst), assets_dst, rel);
+
+        if (data_sz > 8u && memcmp(payload, "ZCZL", 4) == 0) {
+            uint32_t raw_sz = zc_rd32(payload + 4);
+            if (raw_sz > 0 && raw_sz < 64u * 1024u * 1024u) {
+                uint8_t *raw = (uint8_t *)malloc(raw_sz);
+                if (raw) {
+                    uLongf dest_len = (uLongf)raw_sz;
+                    if (uncompress(raw, &dest_len, payload + 8, (uLong)(data_sz - 8u)) == Z_OK &&
+                        zl_write_bytes(dst, raw, (size_t)dest_len)) {
+                        extracted++;
+                    }
+                    free(raw);
+                }
             }
-            free(buf);
+        } else {
+            if (zl_write_bytes(dst, payload, data_sz)) {
+                extracted++;
+            }
         }
     }
-    zl_zip_close(&z);
 
-    if (exe_copy_dst && exe_copy_dst[0] && ci_ends_with(bin_path, ".exe")) {
-        zl_copy_file(bin_path, exe_copy_dst);
+    free(rbuf);
+    if (extracted > 0 && logger) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "[UNPACK] Extracted %d embedded resource asset(s) from PE .rsrc.", extracted);
+        logger(msg, log_ctx);
     }
-    return got_assets;
+    return extracted > 0;
+}
+
+static bool extract_assets_from_apk_or_exe(const char *bin_path, const char *assets_dst, zl_log_fn logger, void *log_ctx) {
+    bool got_any = false;
+    if (ci_ends_with(bin_path, ".exe")) {
+        if (extract_pe_rcdata_assets(bin_path, assets_dst, logger, log_ctx)) {
+            got_any = true;
+        }
+    }
+
+    ZlZipArchive z;
+    if (zl_zip_open(bin_path, &z)) {
+        int zip_cnt = 0;
+        for (size_t i = 0; i < z.count; ++i) {
+            const ZlZipEntry *e = &z.entries[i];
+            if (e->is_dir) continue;
+            const char *rel = e->name;
+            if (!zl_path_is_safe_rel(rel)) continue;
+
+            const char *dst_rel = NULL;
+            if (strncmp(rel, "assets/", 7) == 0) {
+                dst_rel = rel + 7;
+            } else if (strncmp(rel, "modules/", 8) == 0 ||
+                       strncmp(rel, "patch-only/", 11) == 0 ||
+                       strncmp(rel, "full-game/", 10) == 0) {
+                dst_rel = rel;
+            }
+            if (!dst_rel || !dst_rel[0]) continue;
+
+            uint8_t *buf = NULL;
+            size_t sz = 0;
+            if (zl_zip_extract_entry_mem(&z, e, &buf, &sz)) {
+                char dst[ZL_PATH_MAX];
+                zl_path_join(dst, sizeof(dst), assets_dst, dst_rel);
+                if (zl_write_bytes(dst, buf, sz)) {
+                    zip_cnt++;
+                    got_any = true;
+                }
+                free(buf);
+            }
+        }
+        zl_zip_close(&z);
+        if (zip_cnt > 0 && logger) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "[UNPACK] Extracted %d ZIP payload asset(s) from %s.", zip_cnt, zl_path_basename(bin_path));
+            logger(msg, log_ctx);
+        }
+    }
+    return got_any;
+}
+
+static bool assets_dir_is_valid(const char *assets_dir) {
+    char probe[ZL_PATH_MAX];
+    if (!assets_dir || !assets_dir[0]) return false;
+    if (zl_resolve_ci_file(assets_dir, "modules/zumadllchecker.dll", probe, sizeof(probe))) {
+        return true;
+    }
+    if (zl_resolve_ci_file(assets_dir, "patch-only/properties/layout.xml", probe, sizeof(probe))) {
+        return true;
+    }
+    return false;
+}
+
+#ifndef _WIN32
+static bool extract_appimage_assets(const char *appimage_path, const char *work_dir, const char *assets_dst, zl_log_fn logger, void *log_ctx) {
+    char app_ext[ZL_PATH_MAX];
+    zl_path_join(app_ext, sizeof(app_ext), work_dir, "appimage_ext");
+    zl_rm_tree(app_ext);
+    if (!zl_mkdir_p(app_ext)) return false;
+
+    /* 1. Prefer unsquashfs -d if available, else run AppImage --appimage-extract in temp cwd */
+    bool unpacked = false;
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (chdir(app_ext) == 0) {
+            chmod(appimage_path, 0755);
+            const char *av[] = { appimage_path, "--appimage-extract", NULL };
+            freopen("/dev/null", "w", stdout);
+            freopen("/dev/null", "w", stderr);
+            execv(appimage_path, (char *const *)av);
+        }
+        _exit(127);
+    } else if (pid > 0) {
+        int st = 1;
+        waitpid(pid, &st, 0);
+        unpacked = WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    }
+
+    char cand[ZL_PATH_MAX];
+    zl_path_join(cand, sizeof(cand), app_ext, "squashfs-root/usr/share/zucompleluxe/assets");
+    if (!unpacked || !zl_dir_exists(cand)) {
+        zl_path_join(cand, sizeof(cand), app_ext, "squashfs-root/usr/share/zucompleluxe-lite/assets");
+    }
+    if (zl_dir_exists(cand)) {
+        bool ok = zl_copy_tree(cand, assets_dst, false);
+        if (ok && logger) logger("[UNPACK] Extracted assets payload from ZuCompleluxe AppImage.", log_ctx);
+        zl_rm_tree(app_ext);
+        return ok;
+    }
+    zl_rm_tree(app_ext);
+    return false;
+}
+#endif
+
+typedef struct {
+    const char *ext_dir;
+    char apk_path[ZL_PATH_MAX];
+    char exe_path[ZL_PATH_MAX];
+    char appimg_path[ZL_PATH_MAX];
+    char direct_assets_dir[ZL_PATH_MAX];
+} PkgFindCtx;
+
+static int find_inner_pkg_cb(const ZlWalkEntry *ent, void *ctx) {
+    PkgFindCtx *f = (PkgFindCtx *)ctx;
+    char full_p[ZL_PATH_MAX];
+    zl_path_join(full_p, sizeof(full_p), f->ext_dir, ent->rel_path);
+    if (ent->is_dir) {
+        const char *bn = zl_path_basename(ent->rel_path);
+        if (!f->direct_assets_dir[0] && zl_stricmp(bn, "assets") == 0) {
+            char probe[ZL_PATH_MAX];
+            if (zl_resolve_ci_file(full_p, "modules/zumadllchecker.dll", probe, sizeof(probe))) {
+                snprintf(f->direct_assets_dir, sizeof(f->direct_assets_dir), "%s", full_p);
+            }
+        }
+        return 0;
+    }
+    const char *bn = zl_path_basename(ent->rel_path);
+    if (!f->apk_path[0] && ci_ends_with(bn, ".apk") && ci_contains(bn, "zucompleluxe")) {
+        snprintf(f->apk_path, sizeof(f->apk_path), "%s", full_p);
+    } else if (!f->exe_path[0] && ci_ends_with(bn, ".exe") && ci_contains(bn, "zucompleluxe")) {
+        snprintf(f->exe_path, sizeof(f->exe_path), "%s", full_p);
+    } else if (!f->appimg_path[0] && ci_ends_with(bn, ".appimage") && ci_contains(bn, "zucompleluxe")) {
+        snprintf(f->appimg_path, sizeof(f->appimg_path), "%s", full_p);
+    }
+    return 0;
 }
 
 bool zl_unpack_zucompleluxe_package(
@@ -166,37 +542,68 @@ bool zl_unpack_zucompleluxe_package(
         if (ci_ends_with(pkg_path, ".exe") && out_exe_path && exe_cap > 0) {
             snprintf(out_exe_path, exe_cap, "%s", pkg_path);
         }
-        bool ok = extract_assets_from_apk_or_exe(pkg_path, assets_dir, NULL, logger, log_ctx);
+        extract_assets_from_apk_or_exe(pkg_path, assets_dir, logger, log_ctx);
         if (out_assets_dir && assets_cap > 0) snprintf(out_assets_dir, assets_cap, "%s", assets_dir);
-        return ok || (out_exe_path && out_exe_path[0] != '\0');
+        if (!assets_dir_is_valid(assets_dir)) {
+            if (logger) logger("[ERROR] Package did not contain valid ZuCompleluxe modules/assets.", log_ctx);
+            return false;
+        }
+        return true;
     }
 
-    if (ci_ends_with(pkg_path, ".zip")) {
-        char ext_dir[ZL_PATH_MAX];
-        zl_path_join(ext_dir, sizeof(ext_dir), work_dir, "pkg_unzip");
-        ZlZipArchive z;
-        if (!zl_zip_open(pkg_path, &z)) return false;
-        bool extracted = zl_zip_extract_all(&z, ext_dir, NULL, true);
-        zl_zip_close(&z);
-        if (!extracted) return false;
+#ifndef _WIN32
+    if (ci_ends_with(pkg_path, ".appimage")) {
+        bool ok = extract_appimage_assets(pkg_path, work_dir, assets_dir, logger, log_ctx);
+        if (ok && assets_dir_is_valid(assets_dir)) {
+            if (out_assets_dir && assets_cap > 0) snprintf(out_assets_dir, assets_cap, "%s", assets_dir);
+            return true;
+        }
+        if (logger) logger("[ERROR] AppImage did not contain ZuCompleluxe runtime assets.", log_ctx);
+        return false;
+    }
+#endif
 
-        const char *cands[] = {
-            "ZuCompleluxe.exe", "ZuCompleluxe-lite.exe",
-            "ZuCompleluxe.apk", "ZuCompleluxe-lite.apk"
-        };
-        for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); ++i) {
-            char inner[ZL_PATH_MAX];
-            if (zl_resolve_ci_file(ext_dir, cands[i], inner, sizeof(inner))) {
-                if (ci_ends_with(inner, ".exe") && out_exe_path && exe_cap > 0) {
-                    snprintf(out_exe_path, exe_cap, "%s", inner);
-                }
-                bool ok = extract_assets_from_apk_or_exe(inner, assets_dir, NULL, logger, log_ctx);
-                if (out_assets_dir && assets_cap > 0) snprintf(out_assets_dir, assets_cap, "%s", assets_dir);
-                return ok || (out_exe_path && out_exe_path[0] != '\0');
-            }
+    /* Archives: .zip, .tar.gz, .tgz, .7z, .rar, etc. */
+    char ext_dir[ZL_PATH_MAX];
+    zl_path_join(ext_dir, sizeof(ext_dir), work_dir, "pkg_unzip");
+    zl_rm_tree(ext_dir);
+    char arc_err[256] = { 0 };
+    if (!zl_archive_extract_to_dir(pkg_path, ext_dir, arc_err, sizeof(arc_err))) {
+        if (arc_err[0] && logger) logger(arc_err, log_ctx);
+        return false;
+    }
+
+    PkgFindCtx pf;
+    memset(&pf, 0, sizeof(pf));
+    pf.ext_dir = ext_dir;
+    zl_walk_dir(ext_dir, find_inner_pkg_cb, &pf);
+
+    /* Priority: APK (contains full cross-platform assets+modules) -> EXE -> AppImage -> loose assets/ dir */
+    if (pf.apk_path[0]) {
+        extract_assets_from_apk_or_exe(pf.apk_path, assets_dir, logger, log_ctx);
+    } else if (pf.exe_path[0]) {
+        if (out_exe_path && exe_cap > 0) snprintf(out_exe_path, exe_cap, "%s", pf.exe_path);
+        extract_assets_from_apk_or_exe(pf.exe_path, assets_dir, logger, log_ctx);
+#ifndef _WIN32
+    } else if (pf.appimg_path[0]) {
+        extract_appimage_assets(pf.appimg_path, work_dir, assets_dir, logger, log_ctx);
+#endif
+    } else if (pf.direct_assets_dir[0]) {
+        zl_copy_tree(pf.direct_assets_dir, assets_dir, false);
+    } else {
+        /* Fallback: archive itself contains modules/ + patch-only/ at root */
+        char probe[ZL_PATH_MAX];
+        if (zl_resolve_ci_file(ext_dir, "modules/zumadllchecker.dll", probe, sizeof(probe))) {
+            zl_copy_tree(ext_dir, assets_dir, false);
         }
     }
-    return false;
+
+    if (out_assets_dir && assets_cap > 0) snprintf(out_assets_dir, assets_cap, "%s", assets_dir);
+    if (!assets_dir_is_valid(assets_dir)) {
+        if (logger) logger("[ERROR] Archive did not contain ZuCompleluxe .apk, .exe, .AppImage, or assets/ payload.", log_ctx);
+        return false;
+    }
+    return true;
 }
 
 typedef struct {
@@ -205,21 +612,13 @@ typedef struct {
     bool        ok;
 } ZlStageVanillaCtx;
 
-static bool ci_starts_with(const char *s, const char *p) {
-    size_t pl = strlen(p);
-    if (strlen(s) < pl) return false;
-    for (size_t i = 0; i < pl; ++i) {
-        if (tolower((unsigned char)s[i]) != tolower((unsigned char)p[i])) return false;
-    }
-    return true;
-}
-
 static int stage_vanilla_cb(const ZlWalkEntry *ent, void *ctx) {
     ZlStageVanillaCtx *c = (ZlStageVanillaCtx *)ctx;
     const char *rel = ent->rel_path;
     if (zl_stricmp(rel, "extras") == 0 || ci_starts_with(rel, "extras/") ||
         zl_stricmp(rel, "userdata") == 0 || ci_starts_with(rel, "userdata/") ||
-        zl_stricmp(rel, "ZuLauncher.exe") == 0 || zl_stricmp(rel, "ZuLauncher") == 0) {
+        zl_stricmp(rel, "ZuLauncher.exe") == 0 || zl_stricmp(rel, "ZuLauncher") == 0 ||
+        zl_stricmp(rel, "ZuLauncher.AppImage") == 0) {
         return 0;
     }
     char src[ZL_PATH_MAX], dst[ZL_PATH_MAX];
@@ -237,6 +636,83 @@ static int stage_vanilla_cb(const ZlWalkEntry *ent, void *ctx) {
     return 0;
 }
 
+static bool score_local_zc_candidate(const char *dir, bool want_lite, char *out_path, size_t cap, int *best_score) {
+    if (!dir || !zl_dir_exists(dir)) return false;
+#ifdef _WIN32
+    char search[ZL_PATH_MAX];
+    zl_path_join(search, sizeof(search), dir, "*");
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(search, &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        const char *fn = fd.cFileName;
+        if (!ci_contains(fn, "zucompleluxe")) continue;
+        bool is_lite = ci_contains(fn, "-lite");
+        if (is_lite != want_lite) continue;
+        int sc = 0;
+        if (ci_ends_with(fn, ".apk")) sc = 100;
+        else if (ci_contains(fn, "android") && ci_ends_with(fn, ".zip")) sc = 95;
+        else if (ci_contains(fn, "windows") && ci_ends_with(fn, ".zip")) sc = 85;
+        else if (ci_ends_with(fn, ".exe")) sc = 80;
+        if (sc > *best_score) {
+            *best_score = sc;
+            zl_path_join(out_path, cap, dir, fn);
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        const char *fn = de->d_name;
+        if (fn[0] == '.') continue;
+        if (!ci_contains(fn, "zucompleluxe")) continue;
+        bool is_lite = ci_contains(fn, "-lite");
+        if (is_lite != want_lite) continue;
+        int sc = 0;
+        if (ci_ends_with(fn, ".apk")) sc = 100;
+        else if (ci_contains(fn, "android") && ci_ends_with(fn, ".zip")) sc = 95;
+        else if (ci_ends_with(fn, ".appimage")) sc = 90;
+        else if (ci_contains(fn, "windows") && ci_ends_with(fn, ".zip")) sc = 85;
+        else if (ci_ends_with(fn, ".exe")) sc = 80;
+        else if (ci_contains(fn, "linux") && ci_ends_with(fn, ".tar.gz")) sc = 75;
+        if (sc > *best_score) {
+            char cand[ZL_PATH_MAX];
+            zl_path_join(cand, sizeof(cand), dir, fn);
+            if (zl_file_exists(cand)) {
+                *best_score = sc;
+                snprintf(out_path, cap, "%s", cand);
+            }
+        }
+    }
+    closedir(d);
+#endif
+    return *best_score > 0;
+}
+
+bool zl_find_local_zc_package(const char *game_root, const char *self_dir, bool want_lite, char *out_path, size_t cap) {
+    if (!out_path || cap == 0) return false;
+    out_path[0] = '\0';
+    int best = -1;
+    if (game_root && game_root[0]) {
+        score_local_zc_candidate(game_root, want_lite, out_path, cap, &best);
+        char parent[ZL_PATH_MAX];
+        zl_path_dirname(game_root, parent, sizeof(parent));
+        if (parent[0]) {
+            score_local_zc_candidate(parent, want_lite, out_path, cap, &best);
+            char grand[ZL_PATH_MAX];
+            zl_path_dirname(parent, grand, sizeof(grand));
+            if (grand[0]) score_local_zc_candidate(grand, want_lite, out_path, cap, &best);
+        }
+    }
+    if (self_dir && self_dir[0]) {
+        score_local_zc_candidate(self_dir, want_lite, out_path, cap, &best);
+    }
+    return best > 0 && out_path[0] != '\0';
+}
+
 bool zl_install_zucompleluxe(
     const char *game_root,
     const ZlZcInstallOpts *opts,
@@ -245,6 +721,20 @@ bool zl_install_zucompleluxe(
     void *log_ctx
 ) {
     if (!game_root || !opts || !hooks || !hooks->run_patcher) return false;
+
+    /* Enforce real ZuCompleluxe rules cleanly */
+    ZlZcInstallOpts eff = *opts;
+    if (eff.is_lite) {
+        eff.full_game = false;
+    }
+    if (eff.full_game) {
+        eff.target_w = 1200;
+        eff.target_h = 675;
+        eff.official_spheres = true;
+    } else {
+        if (eff.target_w < 480) eff.target_w = 640;
+        if (eff.target_h < 320) eff.target_h = 480;
+    }
 
     ZlValidationReport rep;
     zl_validate_zuma_dir(game_root, &rep);
@@ -262,44 +752,97 @@ bool zl_install_zucompleluxe(
     if (!zl_mkdir_p(stage_dir)) return false;
 
     char pkg_path[ZL_PATH_MAX] = { 0 };
-    if (opts->from_local_file) {
-        snprintf(pkg_path, sizeof(pkg_path), "%s", opts->local_pkg_path);
+    if (eff.from_local_file) {
+        if (!eff.local_pkg_path[0] || !zl_file_exists(eff.local_pkg_path)) {
+            if (logger) logger("[ERROR] Local ZuCompleluxe package path not selected or missing.", log_ctx);
+            zl_rm_tree(tmp_root);
+            return false;
+        }
+        snprintf(pkg_path, sizeof(pkg_path), "%s", eff.local_pkg_path);
     } else {
         if (!hooks->http_get || !hooks->http_download) {
             zl_rm_tree(tmp_root);
             return false;
         }
-        const char *gh_url = opts->is_lite ? ZL_GH_LITE_LATEST : ZL_GH_FULL_LATEST;
-        const char *gl_url = opts->is_lite ? ZL_GL_LITE_LIST : ZL_GL_FULL_LIST;
+        const char *gl_url = eff.is_lite ? ZL_GL_LITE_LIST : ZL_GL_FULL_LIST;
+        const char *gh_api = eff.is_lite ? ZL_GH_LITE_LATEST : ZL_GH_FULL_LATEST;
+        const char *gh_web = eff.is_lite ? ZL_GH_LITE_LATEST_WEB : ZL_GH_FULL_LATEST_WEB;
         if (logger) logger("[NET] Checking latest ZuCompleluxe release metadata...", log_ctx);
 
-        char *json = NULL;
-        size_t jlen = 0;
-        char asset_url[1024] = { 0 }, tag[64] = { 0 };
-        if (hooks->http_get(gh_url, &json, &jlen, hooks->ctx) && json) {
-            zl_pick_release_asset_url(json, opts->is_lite, true, asset_url, sizeof(asset_url), tag, sizeof(tag));
-            free(json);
-        }
-        if (!asset_url[0]) {
-            if (logger) logger("[NET] GitHub release lookup empty; trying GitLab mirror...", log_ctx);
-            json = NULL;
-            if (hooks->http_get(gl_url, &json, &jlen, hooks->ctx) && json) {
-                zl_pick_release_asset_url(json, opts->is_lite, true, asset_url, sizeof(asset_url), tag, sizeof(tag));
-                free(json);
+        char *body = NULL;
+        size_t blen = 0;
+        char cands[3][1024];
+        char cand_tags[3][64];
+        int cand_cnt = 0;
+        memset(cands, 0, sizeof(cands));
+        memset(cand_tags, 0, sizeof(cand_tags));
+
+        /* 1. Try GitHub /releases/latest web page FIRST (CDN-backed, no API rate limit) */
+        body = NULL;
+        if (hooks->http_get(gh_web, &body, &blen, hooks->ctx) && body) {
+            if (extract_tag_from_github_web(body, cand_tags[cand_cnt], sizeof(cand_tags[cand_cnt]))) {
+                const char *repo = eff.is_lite ? "ZuCompleluxe-lite" : "ZuCompleluxe";
+                snprintf(cands[cand_cnt], sizeof(cands[cand_cnt]),
+                         "https://github.com/rizkybayuu/%s/releases/download/%s/%s-%s-android-arm64-v8a_x86_64-64bit.zip",
+                         repo, cand_tags[cand_cnt], repo, cand_tags[cand_cnt]);
+                cand_cnt++;
             }
+            free(body);
         }
-        if (!asset_url[0]) {
-            if (logger) logger("[ERROR] Could not locate downloadable ZuCompleluxe archive online.", log_ctx);
+
+        /* 2. Try GitHub Releases JSON API */
+        body = NULL;
+        if (cand_cnt < 3 && hooks->http_get(gh_api, &body, &blen, hooks->ctx) && body) {
+            if (zl_pick_release_asset_url(body, eff.is_lite, false,
+                                          cands[cand_cnt], sizeof(cands[cand_cnt]),
+                                          cand_tags[cand_cnt], sizeof(cand_tags[cand_cnt]))) {
+                bool dup = false;
+                for (int i = 0; i < cand_cnt; ++i) {
+                    if (strcmp(cands[i], cands[cand_cnt]) == 0) dup = true;
+                }
+                if (!dup) cand_cnt++;
+            }
+            free(body);
+        }
+
+        /* 3. Try GitLab Releases API fallback */
+        body = NULL;
+        if (cand_cnt < 3 && hooks->http_get(gl_url, &body, &blen, hooks->ctx) && body) {
+            if (zl_pick_release_asset_url(body, eff.is_lite, false,
+                                          cands[cand_cnt], sizeof(cands[cand_cnt]),
+                                          cand_tags[cand_cnt], sizeof(cand_tags[cand_cnt]))) {
+                cand_cnt++;
+            }
+            free(body);
+        }
+
+        if (cand_cnt == 0) {
+            if (!eff.is_lite) {
+                if (logger) {
+                    logger("[ERROR] ZuCompleluxe Full online repo is private/unavailable. Use Local File... (.apk/.zip/.exe/.AppImage) or select Lite edition.", log_ctx);
+                }
+            } else {
+                if (logger) logger("[ERROR] Could not locate downloadable ZuCompleluxe-lite archive online.", log_ctx);
+            }
             zl_rm_tree(tmp_root);
             return false;
         }
 
-        zl_path_join(pkg_path, sizeof(pkg_path), tmp_root, zl_path_basename(asset_url));
-        char msg[512];
-        snprintf(msg, sizeof(msg), "[NET] Downloading %s (%s)...", zl_path_basename(asset_url), tag[0] ? tag : "latest");
-        if (logger) logger(msg, log_ctx);
-        if (!hooks->http_download(asset_url, pkg_path, hooks->ctx)) {
-            if (logger) logger("[ERROR] Download failed.", log_ctx);
+        bool dl_ok = false;
+        for (int ci = 0; ci < cand_cnt && !dl_ok; ++ci) {
+            zl_path_join(pkg_path, sizeof(pkg_path), tmp_root, zl_path_basename(cands[ci]));
+            zl_remove_file(pkg_path);
+            char msg[512];
+            snprintf(msg, sizeof(msg), "[NET] Downloading %s (%s) [mirror %d/%d]...",
+                     zl_path_basename(cands[ci]), cand_tags[ci][0] ? cand_tags[ci] : "latest",
+                     ci + 1, cand_cnt);
+            if (logger) logger(msg, log_ctx);
+            if (hooks->http_download(cands[ci], pkg_path, hooks->ctx)) {
+                dl_ok = true;
+            }
+        }
+        if (!dl_ok) {
+            if (logger) logger("[ERROR] Download failed across all mirrors. Check Local File... option if offline/private.", log_ctx);
             zl_rm_tree(tmp_root);
             return false;
         }
@@ -322,18 +865,30 @@ bool zl_install_zucompleluxe(
     }
 
     if (logger) logger("[PATCH] Running ZuCompleluxe inside isolated staging...", log_ctx);
-    bool patched = hooks->run_patcher(exe_path[0] ? exe_path : pkg_path, assets_dir, stage_dir, opts, logger, log_ctx);
+    bool patched = hooks->run_patcher(exe_path[0] ? exe_path : pkg_path, assets_dir, stage_dir, &eff, logger, log_ctx);
     if (!patched) {
         if (logger) logger("[ERROR] ZuCompleluxe patcher failed in staging.", log_ctx);
         zl_rm_tree(tmp_root);
         return false;
     }
 
-    bool full_mode = opts->full_game && !opts->is_lite;
-    const char *patch_slot = opts->is_lite ? "ZuCompleluxe-lite" : "ZuCompleluxe";
+    bool full_mode = eff.full_game && !eff.is_lite;
+    const char *patch_slot = eff.is_lite ? "ZuCompleluxe-lite" : "ZuCompleluxe";
     bool split_ok = zl_split_staged_zucompleluxe(
         game_root, stage_dir, full_mode, patch_slot, "Zuma Compleluxe", logger, log_ctx
     );
+
+    /* Keep Patch-Only dynamic layout.xml in extras/patch/<slot>/ when Full-Game installed alongside it */
+    if (split_ok && full_mode && assets_dir[0]) {
+        char po_layout[ZL_PATH_MAX];
+        if (zl_resolve_ci_file(assets_dir, "patch-only/properties/layout.xml", po_layout, sizeof(po_layout))) {
+            char pbase[ZL_PATH_MAX], pslot[ZL_PATH_MAX], dst_layout[ZL_PATH_MAX];
+            zl_path_join(pbase, sizeof(pbase), game_root, ZL_PATCH_REL);
+            zl_path_join(pslot, sizeof(pslot), pbase, patch_slot);
+            zl_path_join(dst_layout, sizeof(dst_layout), pslot, "properties/layout.xml");
+            zl_copy_file(po_layout, dst_layout);
+        }
+    }
 
     zl_rm_tree(tmp_root);
     return split_ok;

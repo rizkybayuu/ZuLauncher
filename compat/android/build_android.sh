@@ -135,6 +135,7 @@ build_launcher_so_for_abi() {
     local C_SOURCES=(
         "$REPO_ROOT/src/core/zl_fs.c"
         "$REPO_ROOT/src/core/zl_zip.c"
+        "$REPO_ROOT/src/core/zl_archive.c"
         "$REPO_ROOT/src/core/zl_validator.c"
         "$REPO_ROOT/src/core/zl_extras.c"
         "$REPO_ROOT/src/core/zl_migrator.c"

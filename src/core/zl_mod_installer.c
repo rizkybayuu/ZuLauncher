@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "zl_mod_installer.h"
+#include "zl_archive.h"
 #include "zl_validator.h"
 #include "zl_version.h"
 #include "zl_zip.h"
@@ -13,6 +14,7 @@
 #include <windows.h>
 #else
 #include <dirent.h>
+#include <unistd.h>
 #endif
 
 static bool is_known_domain(const char *name) {
@@ -158,9 +160,76 @@ static bool check_zip_prefix_validity(const ZlZipArchive *z, const char *prefix,
 static void derive_clean_name(const char *src_path, char *out, size_t cap) {
     const char *base = zl_path_basename(src_path);
     char raw[128];
-    snprintf(raw, sizeof(raw), "%s", base);
-    if (has_ci_ext(raw, ".zip")) raw[strlen(raw) - 4] = '\0';
+    zl_archive_strip_ext(base, raw, sizeof(raw));
     zl_sanitize_slot_name(raw, out, cap);
+}
+
+static void make_temp_extract_dir(const char *source_path, char *out, size_t cap) {
+    static unsigned s_seq = 0;
+    unsigned id = ++s_seq;
+#ifdef _WIN32
+    char tdir[ZL_PATH_MAX] = {0};
+    DWORD n = GetTempPathA((DWORD)sizeof(tdir), tdir);
+    if (n == 0 || n >= sizeof(tdir)) snprintf(tdir, sizeof(tdir), ".");
+    snprintf(out, cap, "%szl_mod_%lu_%u", tdir, (unsigned long)GetCurrentProcessId(), id);
+#elif defined(__ANDROID__)
+    char parent[ZL_PATH_MAX];
+    zl_path_dirname(source_path, parent, sizeof(parent));
+    const char *base = (parent[0] && zl_dir_exists(parent)) ? parent : ".";
+    snprintf(out, cap, "%s/.zl_mod_tmp_%u_%u", base, (unsigned)getpid(), id);
+#else
+    (void)source_path;
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !tmp[0]) tmp = "/tmp";
+    snprintf(out, cap, "%s/zl_mod_%u_%u", tmp, (unsigned)getpid(), id);
+#endif
+    zl_path_normalize_slashes(out);
+}
+
+static void probe_immediate_subdirs(const char *dir, ZlModProbeResult *out) {
+#ifdef _WIN32
+    char search[ZL_PATH_MAX];
+    zl_path_join(search, sizeof(search), dir, "*");
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(search, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (fd.cFileName[0] == '.') continue;
+            if (out->cand_count >= ZL_MAX_PKG_CANDS) break;
+            char sub[ZL_PATH_MAX];
+            zl_path_join(sub, sizeof(sub), dir, fd.cFileName);
+            ZlModCandidate c;
+            if (check_folder_validity(sub, &c)) {
+                out->cands[out->cand_count++] = c;
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(dir);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL && out->cand_count < ZL_MAX_PKG_CANDS) {
+            if (de->d_name[0] == '.') continue;
+            char sub[ZL_PATH_MAX];
+            zl_path_join(sub, sizeof(sub), dir, de->d_name);
+            ZlModCandidate c;
+            if (check_folder_validity(sub, &c)) {
+                out->cands[out->cand_count++] = c;
+            }
+        }
+        closedir(d);
+    }
+#endif
+}
+
+void zl_probe_cleanup(ZlModProbeResult *probe) {
+    if (!probe) return;
+    if (probe->temp_extract_dir[0]) {
+        zl_rm_tree(probe->temp_extract_dir);
+        probe->temp_extract_dir[0] = '\0';
+    }
 }
 
 bool zl_probe_mod_source(const char *source_path, ZlModProbeResult *out) {
@@ -170,11 +239,12 @@ bool zl_probe_mod_source(const char *source_path, ZlModProbeResult *out) {
     zl_path_normalize_slashes(out->source_path);
     derive_clean_name(out->source_path, out->suggested_name, sizeof(out->suggested_name));
 
-    if (zl_file_exists(out->source_path) && has_ci_ext(out->source_path, ".zip")) {
+    if (zl_file_exists(out->source_path) && zl_archive_is_zip(out->source_path)) {
         out->is_zip = true;
         ZlZipArchive z;
         if (!zl_zip_open(out->source_path, &z)) {
             out->outcome = ZL_PROBE_INVALID;
+            snprintf(out->error_msg, sizeof(out->error_msg), "Failed to open ZIP archive.");
             return false;
         }
         /* Reject any zip containing unsafe paths anywhere */
@@ -186,6 +256,7 @@ bool zl_probe_mod_source(const char *source_path, ZlModProbeResult *out) {
             if (tmp[0] && !zl_path_is_safe_rel(tmp)) {
                 zl_zip_close(&z);
                 out->outcome = ZL_PROBE_INVALID;
+                snprintf(out->error_msg, sizeof(out->error_msg), "Unsafe relative path inside ZIP.");
                 return false;
             }
         }
@@ -222,11 +293,36 @@ bool zl_probe_mod_source(const char *source_path, ZlModProbeResult *out) {
         }
         zl_zip_close(&z);
         out->outcome = (out->cand_count > 0) ? ZL_PROBE_NEEDS_CONFIRM : ZL_PROBE_INVALID;
+        if (out->outcome == ZL_PROBE_INVALID) {
+            snprintf(out->error_msg, sizeof(out->error_msg), "No valid Zuma mod or patch files found inside ZIP.");
+        }
+        return out->outcome != ZL_PROBE_INVALID;
+    }
+
+    if (zl_file_exists(out->source_path) && zl_archive_is_supported(out->source_path)) {
+        make_temp_extract_dir(out->source_path, out->temp_extract_dir, sizeof(out->temp_extract_dir));
+        if (!zl_archive_extract_to_dir(out->source_path, out->temp_extract_dir,
+                                       out->error_msg, sizeof(out->error_msg))) {
+            zl_probe_cleanup(out);
+            out->outcome = ZL_PROBE_INVALID;
+            return false;
+        }
+        if (check_folder_validity(out->temp_extract_dir, &out->direct)) {
+            out->outcome = ZL_PROBE_DIRECT_VALID;
+            return true;
+        }
+        probe_immediate_subdirs(out->temp_extract_dir, out);
+        out->outcome = (out->cand_count > 0) ? ZL_PROBE_NEEDS_CONFIRM : ZL_PROBE_INVALID;
+        if (out->outcome == ZL_PROBE_INVALID) {
+            snprintf(out->error_msg, sizeof(out->error_msg), "No valid Zuma mod or patch files found inside archive.");
+            zl_probe_cleanup(out);
+        }
         return out->outcome != ZL_PROBE_INVALID;
     }
 
     if (!zl_dir_exists(out->source_path)) {
         out->outcome = ZL_PROBE_INVALID;
+        snprintf(out->error_msg, sizeof(out->error_msg), "Unsupported source format or folder does not exist.");
         return false;
     }
 
@@ -246,43 +342,12 @@ bool zl_probe_mod_source(const char *source_path, ZlModProbeResult *out) {
         }
     }
 
-#ifdef _WIN32
-    char search[ZL_PATH_MAX];
-    zl_path_join(search, sizeof(search), out->source_path, "*");
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(search, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-            if (fd.cFileName[0] == '.') continue;
-            if (out->cand_count >= ZL_MAX_PKG_CANDS) break;
-            char sub[ZL_PATH_MAX];
-            zl_path_join(sub, sizeof(sub), out->source_path, fd.cFileName);
-            ZlModCandidate c;
-            if (check_folder_validity(sub, &c)) {
-                out->cands[out->cand_count++] = c;
-            }
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
-    }
-#else
-    DIR *d = opendir(out->source_path);
-    if (d) {
-        struct dirent *de;
-        while ((de = readdir(d)) != NULL && out->cand_count < ZL_MAX_PKG_CANDS) {
-            if (de->d_name[0] == '.') continue;
-            char sub[ZL_PATH_MAX];
-            zl_path_join(sub, sizeof(sub), out->source_path, de->d_name);
-            ZlModCandidate c;
-            if (check_folder_validity(sub, &c)) {
-                out->cands[out->cand_count++] = c;
-            }
-        }
-        closedir(d);
-    }
-#endif
+    probe_immediate_subdirs(out->source_path, out);
 
     out->outcome = (out->cand_count > 0) ? ZL_PROBE_NEEDS_CONFIRM : ZL_PROBE_INVALID;
+    if (out->outcome == ZL_PROBE_INVALID) {
+        snprintf(out->error_msg, sizeof(out->error_msg), "No valid Zuma mod or patch files found in folder.");
+    }
     return out->outcome != ZL_PROBE_INVALID;
 }
 
@@ -321,11 +386,16 @@ bool zl_install_mod_candidate(
 
     if (logger) {
         char msg[512];
-        snprintf(msg, sizeof(msg), ok ? "[INSTALL] Installed %s '%s' (%d files) into %s."
-                                      : "[ERROR] Failed installing '%s'.",
-                 (kind == ZL_PKG_PATCH) ? "Patch" : "Mod",
-                 clean_name, chosen->file_count,
-                 (kind == ZL_PKG_PATCH) ? ZL_PATCH_REL : ZL_MODS_REL);
+        if (ok) {
+            snprintf(msg, sizeof(msg), "[INSTALL] Installed %s '%s' (%d files) into %s.",
+                     (kind == ZL_PKG_PATCH) ? "Patch" : "Mod",
+                     clean_name, chosen->file_count,
+                     (kind == ZL_PKG_PATCH) ? ZL_PATCH_REL : ZL_MODS_REL);
+        } else {
+            snprintf(msg, sizeof(msg), "[ERROR] Failed installing %s '%s'.",
+                     (kind == ZL_PKG_PATCH) ? "Patch" : "Mod",
+                     clean_name);
+        }
         logger(msg, log_ctx);
     }
     return ok;

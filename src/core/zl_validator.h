@@ -13,6 +13,7 @@ typedef enum {
     ZL_STATE_INVALID = 0,
     ZL_STATE_MISSING_ASSETS,
     ZL_STATE_VANILLA,
+    ZL_STATE_RESIDUAL_DIRTY,
     ZL_STATE_PATCHED_ONLY,
     ZL_STATE_PATCHED_FULL
 } ZlFolderState;
@@ -45,6 +46,10 @@ typedef struct {
     bool          has_bak;
     bool          has_bak_fullgame_flag;
     bool          has_extras_dir;
+    bool          has_residual_files;
+    bool          has_compleluxe_levels_xml;
+    bool          has_linux_leftovers;
+    bool          is_lite_patched;
     int           missing_count;
     char          missing_files[ZL_MAX_MISSING_FILES][128];
 } ZlValidationReport;
@@ -64,8 +69,11 @@ void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out);
 /* When dir_path is INVALID, inspect 1 parent level and immediate children for valid Zuma folders. */
 int  zl_probe_nearby_zuma_dirs(const char *dir_path, ZlNearbyCandidate *out_cands, int max_cands);
 
-/* Helper: returns true if an executable (outer PE or inner Steam DRM PE) has .zdata or .zldr. */
+/* Helper: returns true if an executable (outer PE or inner Steam DRM PE) has .zdata / .zldr / .zres / .zabi. */
 bool zl_pe_inspect_exe(const char *exe_path, bool *out_patched, bool *out_steam, bool *out_upx, int *out_linker_major);
+
+/* Helper: checks whether a mod's levels/levels.xml uses ZuCompleluxe-only syntax (<Variant, colorramp, opacity, blend). */
+bool zl_mod_requires_zucompleluxe(const char *mod_dir);
 
 #ifdef __cplusplus
 }

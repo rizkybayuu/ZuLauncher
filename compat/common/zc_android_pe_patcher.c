@@ -1755,6 +1755,9 @@ bool zc_android_patch_game(const zc_android_patch_opts_t *opts, zc_android_patch
     zc_android_generate_dialog_button_locked(opts->target_dir, logger);
     zc_android_generate_advtemple5_tut(opts->target_dir, logger);
     zc_android_generate_badotz_extra(opts->target_dir, logger);
+    if (!opts->official_spheres && !opts->full_game_mode) {
+        zc_android_generate_legacy_balls(opts->target_dir, opts->comp_checked, logger);
+    }
     zc_android_generate_powerups(opts->target_dir, opts->comp_checked, logger);
 
     zc_android_generate_resources_extra_xml(

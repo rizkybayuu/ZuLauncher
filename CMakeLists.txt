@@ -17,6 +17,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_executable(ZuLauncher WIN32
     src/core/zl_fs.c
     src/core/zl_zip.c
+    src/core/zl_archive.c
     src/core/zl_validator.c
     src/core/zl_extras.c
     src/core/zl_migrator.c
@@ -35,6 +36,7 @@ add_executable(ZuLauncher WIN32
     src/vendored/zc_pe_verifier.c
     src/vendored/zc_proc_assets.c
     src/vendored/zc_x86.c
+    compat/common/zc_android_image_scaler.c
     compat/common/zc_curv.c
     compat/common/zc_ico_extract.c
     res/zulauncher.rc
@@ -50,6 +52,7 @@ target_include_directories(ZuLauncher PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/win32"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vendored"
     "${CMAKE_CURRENT_SOURCE_DIR}/compat/common"
+    "${CMAKE_CURRENT_SOURCE_DIR}/compat/android/jni"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/clay"
 )
 
@@ -59,9 +62,11 @@ target_compile_definitions(ZuLauncher PRIVATE
 )
 
 target_compile_options(ZuLauncher PRIVATE
-    -m32 -O2
+    -m32 -O2 -g0 -fno-asynchronous-unwind-tables -fno-unwind-tables
     -march=i686 -mno-sse -mno-sse2 -mstackrealign
     -Wall -Wextra
+    -Wno-unused-parameter
+    -Wno-sign-compare
 )
 
 target_link_options(ZuLauncher PRIVATE
@@ -79,6 +84,9 @@ target_link_libraries(ZuLauncher PRIVATE
     oleaut32
     uuid
     shell32
+    gif
+    jpeg
+    png16
     z
 )
 

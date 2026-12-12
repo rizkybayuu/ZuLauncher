@@ -36,25 +36,30 @@ void zl_path_normalize_slashes(char *path) {
 
 void zl_path_join(char *dst, size_t cap, const char *base, const char *rel) {
     if (!dst || cap == 0) return;
+    char base_buf[ZL_PATH_MAX] = { 0 };
+    char rel_buf[ZL_PATH_MAX] = { 0 };
+    if (base && base[0]) snprintf(base_buf, sizeof(base_buf), "%s", base);
+    if (rel && rel[0])   snprintf(rel_buf, sizeof(rel_buf), "%s", rel);
+
     dst[0] = '\0';
-    if (!base || !base[0]) {
-        snprintf(dst, cap, "%s", rel ? rel : "");
+    if (!base_buf[0]) {
+        snprintf(dst, cap, "%s", rel_buf);
         zl_path_normalize_slashes(dst);
         return;
     }
-    if (!rel || !rel[0]) {
-        snprintf(dst, cap, "%s", base);
+    if (!rel_buf[0]) {
+        snprintf(dst, cap, "%s", base_buf);
         zl_path_normalize_slashes(dst);
         return;
     }
-    size_t blen = strlen(base);
-    bool bslash = (blen > 0 && (base[blen - 1] == '/' || base[blen - 1] == '\\'));
-    const char *r = rel;
+    size_t blen = strlen(base_buf);
+    bool bslash = (blen > 0 && (base_buf[blen - 1] == '/' || base_buf[blen - 1] == '\\'));
+    const char *r = rel_buf;
     while (*r == '/' || *r == '\\') r++;
 #ifdef _WIN32
-    snprintf(dst, cap, bslash ? "%s%s" : "%s\\%s", base, r);
+    snprintf(dst, cap, bslash ? "%s%s" : "%s\\%s", base_buf, r);
 #else
-    snprintf(dst, cap, bslash ? "%s%s" : "%s/%s", base, r);
+    snprintf(dst, cap, bslash ? "%s%s" : "%s/%s", base_buf, r);
 #endif
     zl_path_normalize_slashes(dst);
 }

@@ -34,14 +34,19 @@ typedef struct {
     ZlProbeOutcome outcome;
     bool           is_zip;
     char           source_path[ZL_PATH_MAX];
+    char           temp_extract_dir[ZL_PATH_MAX];
+    char           error_msg[256];
     ZlModCandidate direct;
     ZlModCandidate cands[ZL_MAX_PKG_CANDS];
     int            cand_count;
     char           suggested_name[128];
 } ZlModProbeResult;
 
-/* Inspect a .zip file or folder (including 1-level parent & child fallback for confirmation). */
+/* Inspect an archive (.zip/.rar/.7z/.tar*) or folder (with 1-level parent & child fallback). */
 bool zl_probe_mod_source(const char *source_path, ZlModProbeResult *out);
+
+/* Clean up any temporary extracted directory held by probe. */
+void zl_probe_cleanup(ZlModProbeResult *probe);
 
 /* Install a validated direct or confirmed candidate into extras/mods/<name> or extras/patch/<name>. */
 bool zl_install_mod_candidate(

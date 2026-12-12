@@ -3195,6 +3195,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             File modDir = resolveOverlayDir("modules");
             File chk = (modDir != null) ? resolveChildCaseInsensitive(modDir, "zumadllchecker.dll") : null;
             if (chk == null || !chk.isFile()) {
+                checkerCompleted = true;
                 startRunnerIfNeeded();
                 return;
             }

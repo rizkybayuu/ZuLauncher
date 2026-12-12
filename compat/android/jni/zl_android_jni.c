@@ -155,7 +155,7 @@ static bool android_run_zc_patcher(const char *pkg_or_exe_path, const char *asse
     p.assets_root_dir = assets_dir;
     p.is_lite = opts->is_lite;
     p.full_game_mode = opts->full_game && !opts->is_lite;
-    p.official_spheres = true;
+    p.official_spheres = opts->official_spheres;
     p.width = (opts->target_w > 0) ? opts->target_w : 1200;
     p.height = (opts->target_h > 0) ? opts->target_h : 675;
     p.comp_checked = NULL;
@@ -233,9 +233,9 @@ static void dispatch_pending_action_locked(void) {
 
     switch (act) {
         case ZL_ACTION_PICK_ZUMA_DIR:     queue_java_action_locked("PICK_ZUMA_DIR"); break;
-        case ZL_ACTION_PICK_MOD_ZIP:      queue_java_action_locked("PICK_MOD_ZIP"); break;
-        case ZL_ACTION_PICK_MOD_DIR:      queue_java_action_locked("PICK_MOD_DIR"); break;
-        case ZL_ACTION_PICK_PATCH_DIR:    queue_java_action_locked("PICK_PATCH_DIR"); break;
+        case ZL_ACTION_PICK_MOD_ARCHIVE:  queue_java_action_locked("PICK_MOD_UNIFIED"); break;
+        case ZL_ACTION_PICK_MOD_DIR:      queue_java_action_locked("PICK_MOD_UNIFIED"); break;
+        case ZL_ACTION_PICK_MOD_UNIFIED:  queue_java_action_locked("PICK_MOD_UNIFIED"); break;
         case ZL_ACTION_PICK_ZC_LOCAL_FILE: queue_java_action_locked("PICK_ZC_FILE"); break;
         case ZL_ACTION_GRANT_STORAGE:     queue_java_action_locked("GRANT_STORAGE"); break;
         case ZL_ACTION_EXIT:              queue_java_action_locked("EXIT"); break;

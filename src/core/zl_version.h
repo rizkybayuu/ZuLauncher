@@ -15,10 +15,12 @@
 #define ZL_AOT_CACHE_REL  "extras/.aot_cache"
 #define ZL_INI_REL        "extras/zulauncher.ini"
 
-#define ZL_GH_FULL_LATEST "https://api.github.com/repos/rizkybayuu/ZuCompleluxe/releases/latest"
-#define ZL_GH_LITE_LATEST "https://api.github.com/repos/rizkybayuu/ZuCompleluxe-lite/releases/latest"
-#define ZL_GL_FULL_LIST   "https://gitlab.com/api/v4/projects/rizkybayuu%2FZuCompleluxe/releases"
-#define ZL_GL_LITE_LIST   "https://gitlab.com/api/v4/projects/rizkybayuu%2FZuCompleluxe-lite/releases"
+#define ZL_GH_FULL_LATEST     "https://api.github.com/repos/rizkybayuu/ZuCompleluxe/releases/latest"
+#define ZL_GH_LITE_LATEST     "https://api.github.com/repos/rizkybayuu/ZuCompleluxe-lite/releases/latest"
+#define ZL_GH_FULL_LATEST_WEB "https://github.com/rizkybayuu/ZuCompleluxe/releases/latest"
+#define ZL_GH_LITE_LATEST_WEB "https://github.com/rizkybayuu/ZuCompleluxe-lite/releases/latest"
+#define ZL_GL_FULL_LIST       "https://gitlab.com/api/v4/projects/rizkybayuu%2FZuCompleluxe/releases?per_page=1"
+#define ZL_GL_LITE_LIST       "https://gitlab.com/api/v4/projects/rizkybayuu%2FZuCompleluxe-lite/releases?per_page=1"
 
 #define ZL_WEB_ZC         "https://rizkybayuu.github.io/projects/ZuCompleluxe"
 #define ZL_WEB_ZP         "https://rizkybayuu.github.io/projects/ZuPather"

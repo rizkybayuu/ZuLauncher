@@ -24,6 +24,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <png.h>
 #include <pthread.h>
@@ -53,6 +54,9 @@ static pthread_mutex_t g_ui_mtx = PTHREAD_MUTEX_INITIALIZER;
 static SDL_Window     *g_win = NULL;
 static SDL_Window     *g_modal_win = NULL;
 static SDL_GLContext   g_gl_ctx = NULL;
+static Clay_Context   *g_main_clay_ctx = NULL;
+static Clay_Context   *g_modal_clay_ctx = NULL;
+static uint8_t        *g_modal_clay_mem = NULL;
 static int             g_modal_kind = 0;
 static char            g_modal_title[160] = {0};
 static int             g_modal_w = 520;
@@ -61,15 +65,54 @@ static char            g_self_dir[ZL_PATH_MAX] = {0};
 static char          **g_orig_argv = NULL;
 static volatile int    g_worker_active = 0;
 static volatile int    g_dirty = 1;
+static volatile int    g_main_dirty = 1;
+static volatile int    g_modal_dirty = 0;
+static int             g_main_warmup_frames = 2;
+static int             g_modal_warmup_frames = 0;
 static volatile int    g_should_exit = 0;
+
+static pthread_mutex_t g_browse_mtx = PTHREAD_MUTEX_INITIALIZER;
+static volatile int    g_browse_open = 0;
+static bool            g_browse_done = false;
+static bool            g_browse_ok = false;
+static ZlPlatformAction g_browse_action = ZL_ACTION_NONE;
+static char            g_browse_picked[ZL_PATH_MAX] = {0};
+
+static void dummy_clay_err_handler(Clay_ErrorData err) {
+    (void)err;
+}
+
+static void zl_clay_dispatch_click(float x, float y, bool still_down) {
+    Clay_SetPointerState((Clay_Vector2){ -1.0f, -1.0f }, false);
+    Clay_SetPointerState((Clay_Vector2){ -1.0f, -1.0f }, false);
+    Clay_SetPointerState((Clay_Vector2){ x, y }, true);
+    Clay_SetPointerState((Clay_Vector2){ x, y }, still_down);
+}
+
+static void init_modal_clay_context(int w, int h) {
+    if (g_modal_clay_ctx) return;
+    uint32_t arena_sz = Clay_MinMemorySize();
+    if (arena_sz < 8u * 1024u * 1024u) arena_sz = 8u * 1024u * 1024u;
+    g_modal_clay_mem = (uint8_t *)calloc(1, arena_sz);
+    if (!g_modal_clay_mem) return;
+    Clay_Arena arena = Clay_CreateArenaWithCapacityAndMemory(arena_sz, g_modal_clay_mem);
+    g_modal_clay_ctx = Clay_Initialize(arena, (Clay_Dimensions){ (float)w, (float)h },
+                                       (Clay_ErrorHandler){ dummy_clay_err_handler, NULL });
+    Clay_SetMeasureTextFunction(zc_clay_gles_measure_text, NULL);
+    if (g_main_clay_ctx) Clay_SetCurrentContext(g_main_clay_ctx);
+}
 
 static void destroy_modal_window(void) {
     if (g_modal_win) {
+        if (g_main_clay_ctx) Clay_SetCurrentContext(g_main_clay_ctx);
         if (g_win) zc_clay_gles_set_sdl_window(g_win);
         SDL_DestroyWindow(g_modal_win);
         g_modal_win = NULL;
         g_modal_kind = 0;
         g_modal_title[0] = '\0';
+        g_modal_dirty = 0;
+        g_modal_warmup_frames = 0;
+        g_main_dirty = 1;
         g_dirty = 1;
     }
 }
@@ -120,6 +163,8 @@ static bool has_executable_in_path(const char *cmd) {
     return found;
 }
 
+static bool pick_dialog_linux(bool is_folder, const char *title, const char *start_dir, char *out_path, size_t cap);
+
 static bool run_argv_capture(const char *const argv[], char *out_buf, size_t cap) {
     int pfd[2];
     if (pipe(pfd) != 0) return false;
@@ -132,6 +177,11 @@ static bool run_argv_capture(const char *const argv[], char *out_buf, size_t cap
     if (pid == 0) {
         close(pfd[0]);
         dup2(pfd[1], STDOUT_FILENO);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
         close(pfd[1]);
         execvp(argv[0], (char *const *)argv);
         _exit(127);
@@ -146,11 +196,85 @@ static bool run_argv_capture(const char *const argv[], char *out_buf, size_t cap
     out_buf[used] = '\0';
     close(pfd[0]);
     int status = 1;
-    waitpid(pid, &status, 0);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     while (used > 0 && (out_buf[used - 1] == '\n' || out_buf[used - 1] == '\r')) {
         out_buf[--used] = '\0';
     }
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 && used > 0;
+}
+
+typedef struct {
+    ZlPlatformAction action;
+    char start_dir[ZL_PATH_MAX];
+} BrowseJobArgs;
+
+static void *browse_worker_main(void *arg) {
+    BrowseJobArgs *job = (BrowseJobArgs *)arg;
+    char picked[ZL_PATH_MAX] = {0};
+    bool ok = false;
+
+    if (job->action == ZL_ACTION_PICK_ZUMA_DIR) {
+        ok = pick_dialog_linux(true, "Select Zuma Deluxe Game Folder", job->start_dir, picked, sizeof(picked));
+    } else if (job->action == ZL_ACTION_PICK_MOD_ARCHIVE) {
+        ok = pick_dialog_linux(false, "Select Mod or Patch Archive (.zip/.rar/.7z/.tar*)", job->start_dir, picked, sizeof(picked));
+    } else if (job->action == ZL_ACTION_PICK_MOD_DIR) {
+        ok = pick_dialog_linux(true, "Select Mod or Patch Folder", job->start_dir, picked, sizeof(picked));
+    } else if (job->action == ZL_ACTION_PICK_ZC_LOCAL_FILE) {
+        if (has_executable_in_path("zenity")) {
+            char start[ZL_PATH_MAX];
+            snprintf(start, sizeof(start), "%s/", job->start_dir[0] ? job->start_dir : ".");
+            const char *av[] = {
+                "zenity", "--file-selection", "--title", "Select ZuCompleluxe Package", "--filename", start,
+                "--file-filter=ZuCompleluxe Packages | *.apk *.zip *.exe *.AppImage *.tar.gz *.tgz",
+                "--file-filter=All Files | *",
+                NULL
+            };
+            ok = run_argv_capture(av, picked, sizeof(picked));
+        } else {
+            ok = pick_dialog_linux(false, "Select ZuCompleluxe Package", job->start_dir, picked, sizeof(picked));
+        }
+    }
+
+    pthread_mutex_lock(&g_browse_mtx);
+    g_browse_action = job->action;
+    g_browse_ok = ok;
+    if (ok) snprintf(g_browse_picked, sizeof(g_browse_picked), "%s", picked);
+    else g_browse_picked[0] = '\0';
+    g_browse_done = true;
+    g_browse_open = 0;
+    pthread_mutex_unlock(&g_browse_mtx);
+    free(job);
+    return NULL;
+}
+
+static void start_async_browse(ZlPlatformAction action, const char *start_dir) {
+    pthread_mutex_lock(&g_browse_mtx);
+    if (g_browse_open) {
+        pthread_mutex_unlock(&g_browse_mtx);
+        return;
+    }
+    g_browse_open = 1;
+    g_browse_done = false;
+    g_browse_ok = false;
+    g_browse_picked[0] = '\0';
+    pthread_mutex_unlock(&g_browse_mtx);
+
+    BrowseJobArgs *job = (BrowseJobArgs *)calloc(1, sizeof(BrowseJobArgs));
+    if (!job) {
+        g_browse_open = 0;
+        return;
+    }
+    job->action = action;
+    snprintf(job->start_dir, sizeof(job->start_dir), "%s", (start_dir && start_dir[0]) ? start_dir : ".");
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&tid, &attr, browse_worker_main, job) != 0) {
+        free(job);
+        g_browse_open = 0;
+    }
+    pthread_attr_destroy(&attr);
 }
 
 static bool pick_dialog_linux(bool is_folder, const char *title, const char *start_dir, char *out_path, size_t cap) {
@@ -478,9 +602,15 @@ static void open_url_linux(const char *url) {
     if (!url || !url[0]) return;
     pid_t pid = fork();
     if (pid == 0) {
-        const char *av[] = { "xdg-open", url, NULL };
-        execvp("xdg-open", (char *const *)av);
-        _exit(127);
+        if (fork() == 0) {
+            const char *av[] = { "xdg-open", url, NULL };
+            execvp("xdg-open", (char *const *)av);
+            _exit(127);
+        }
+        _exit(0);
+    } else if (pid > 0) {
+        int st = 0;
+        waitpid(pid, &st, 0);
     }
 }
 
@@ -778,43 +908,13 @@ static bool handle_pending_action_unlocked(void) {
     g_ui.pending_action = ZL_ACTION_NONE;
     if (act == ZL_ACTION_NONE) return true;
 
-    char picked[ZL_PATH_MAX] = {0};
     switch (act) {
         case ZL_ACTION_PICK_ZUMA_DIR:
-            if (pick_dialog_linux(true, "Select Zuma Deluxe Game Folder", g_ui.game_root, picked, sizeof(picked))) {
-                zl_ui_set_game_dir(&g_ui, picked);
-            }
-            break;
         case ZL_ACTION_PICK_MOD_ARCHIVE:
-            if (pick_dialog_linux(false, "Select Mod or Patch Archive (.zip/.rar/.7z/.tar*)", g_ui.game_root, picked, sizeof(picked))) {
-                zl_ui_begin_mod_source(&g_ui, picked);
-            }
-            break;
         case ZL_ACTION_PICK_MOD_DIR:
-            if (pick_dialog_linux(true, "Select Mod or Patch Folder", g_ui.game_root, picked, sizeof(picked))) {
-                zl_ui_begin_mod_source(&g_ui, picked);
-            }
+        case ZL_ACTION_PICK_ZC_LOCAL_FILE:
+            start_async_browse(act, g_ui.game_root);
             break;
-        case ZL_ACTION_PICK_ZC_LOCAL_FILE: {
-            if (has_executable_in_path("zenity")) {
-                char start[ZL_PATH_MAX];
-                snprintf(start, sizeof(start), "%s/", g_ui.game_root[0] ? g_ui.game_root : ".");
-                const char *av[] = {
-                    "zenity", "--file-selection", "--title", "Select ZuCompleluxe Package", "--filename", start,
-                    "--file-filter=ZuCompleluxe Packages | *.apk *.zip *.exe *.AppImage *.tar.gz *.tgz",
-                    "--file-filter=All Files | *",
-                    NULL
-                };
-                if (run_argv_capture(av, picked, sizeof(picked))) {
-                    g_ui.zc_opts.from_local_file = true;
-                    snprintf(g_ui.zc_opts.local_pkg_path, sizeof(g_ui.zc_opts.local_pkg_path), "%s", picked);
-                }
-            } else if (pick_dialog_linux(false, "Select ZuCompleluxe Package", g_ui.game_root, picked, sizeof(picked))) {
-                g_ui.zc_opts.from_local_file = true;
-                snprintf(g_ui.zc_opts.local_pkg_path, sizeof(g_ui.zc_opts.local_pkg_path), "%s", picked);
-            }
-            break;
-        }
         case ZL_ACTION_SETUP_SEPARATE:
             start_worker(WORK_SETUP_SEPARATE, "Separating into extras/...");
             break;
@@ -863,9 +963,15 @@ static bool handle_pending_action_unlocked(void) {
             if (g_ui.zupather.installed_bin_path[0]) {
                 pid_t pid = fork();
                 if (pid == 0) {
-                    const char *av[] = { g_ui.zupather.installed_bin_path, g_ui.game_root[0] ? g_ui.game_root : NULL, NULL };
-                    execv(g_ui.zupather.installed_bin_path, (char *const *)av);
-                    _exit(127);
+                    if (fork() == 0) {
+                        const char *av[] = { g_ui.zupather.installed_bin_path, g_ui.game_root[0] ? g_ui.game_root : NULL, NULL };
+                        execv(g_ui.zupather.installed_bin_path, (char *const *)av);
+                        _exit(127);
+                    }
+                    _exit(0);
+                } else if (pid > 0) {
+                    int st = 0;
+                    waitpid(pid, &st, 0);
                 }
             }
             break;
@@ -1127,6 +1233,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     zc_clay_gles_set_sdl_window(g_win);
+    g_main_clay_ctx = Clay_GetCurrentContext();
+    init_modal_clay_context(540, 360);
 
     char init_dir[ZL_PATH_MAX];
     pick_initial_game_dir(cli_dir, init_dir, sizeof(init_dir));
@@ -1210,7 +1318,8 @@ int main(int argc, char **argv) {
         g_ui.updates.checking = true;
         spawn_linux_async(2, 0);
     }
-    float mx = 0.0f, my = 0.0f;
+    float main_mx = -1.0f, main_my = -1.0f;
+    float modal_mx = -1.0f, modal_my = -1.0f;
     bool mouse_down = false;
     uint32_t last_ticks = SDL_GetTicks();
 
@@ -1227,11 +1336,14 @@ int main(int argc, char **argv) {
         Uint32 modal_id = g_modal_win ? SDL_GetWindowID(g_modal_win) : 0;
 
         SDL_Event ev;
-        int wait_ms = (g_dirty || g_worker_active || g_ui.copy_log_ticks > 0) ? 16 : 250;
+        int wait_ms = (g_dirty || g_main_dirty || g_modal_dirty ||
+                       g_main_warmup_frames > 0 || g_modal_warmup_frames > 0 ||
+                       g_worker_active || g_browse_open || g_ui.copy_log_ticks > 0) ? 16 : 250;
         bool has_ev = (SDL_WaitEventTimeout(&ev, wait_ms) == 1);
 
         float wheel_dy = 0.0f;
-        bool clicked_this_frame = false;
+        bool clicked_main = false;
+        bool clicked_modal = false;
 
         while (has_ev) {
             switch (ev.type) {
@@ -1242,8 +1354,10 @@ int main(int argc, char **argv) {
                     if (ev.window.event == SDL_WINDOWEVENT_CLOSE) {
                         if (g_modal_win && ev.window.windowID == modal_id) {
                             pthread_mutex_lock(&g_ui_mtx);
-                            if (!g_ui.busy) g_ui.modal = ZL_MODAL_NONE;
+                            zl_ui_close_modal(&g_ui);
                             pthread_mutex_unlock(&g_ui_mtx);
+                            g_modal_dirty = 1;
+                            g_main_dirty = 1;
                             g_dirty = 1;
                         } else if (ev.window.windowID == main_id) {
                             if (g_modal_win) SDL_RaiseWindow(g_modal_win);
@@ -1252,36 +1366,70 @@ int main(int argc, char **argv) {
                     } else if (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
                                ev.window.event == SDL_WINDOWEVENT_EXPOSED ||
                                ev.window.event == SDL_WINDOWEVENT_SHOWN) {
-                        SDL_Window *tw = (g_modal_win && ev.window.windowID == modal_id) ? g_modal_win : g_win;
-                        zc_clay_gles_set_sdl_window(tw);
+                        if (g_modal_win && ev.window.windowID == modal_id) {
+                            g_modal_dirty = 1;
+                            if (g_modal_warmup_frames < 1) g_modal_warmup_frames = 1;
+                        } else {
+                            g_main_dirty = 1;
+                            if (g_main_warmup_frames < 1) g_main_warmup_frames = 1;
+                        }
                         g_dirty = 1;
+                    } else if (ev.window.event == SDL_WINDOWEVENT_LEAVE) {
+                        if (g_modal_win && ev.window.windowID == modal_id) {
+                            modal_mx = -1.0f; modal_my = -1.0f; g_modal_dirty = 1;
+                        } else if (ev.window.windowID == main_id) {
+                            main_mx = -1.0f; main_my = -1.0f; g_main_dirty = 1;
+                        }
+                        g_dirty = 1;
+                    } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                        mouse_down = false;
                     }
                     break;
                 case SDL_MOUSEMOTION:
-                    if ((g_modal_win && ev.motion.windowID == modal_id) ||
-                        (!g_modal_win && ev.motion.windowID == main_id)) {
-                        mx = (float)ev.motion.x;
-                        my = (float)ev.motion.y;
+                    if (g_modal_win && ev.motion.windowID == modal_id) {
+                        modal_mx = (float)ev.motion.x;
+                        modal_my = (float)ev.motion.y;
+                        g_modal_dirty = 1;
+                        g_dirty = 1;
+                    } else if (!g_modal_win && ev.motion.windowID == main_id) {
+                        main_mx = (float)ev.motion.x;
+                        main_my = (float)ev.motion.y;
+                        g_main_dirty = 1;
                         g_dirty = 1;
                     }
                     break;
                 case SDL_MOUSEBUTTONDOWN:
-                    if (ev.button.button == SDL_BUTTON_LEFT &&
-                        ((g_modal_win && ev.button.windowID == modal_id) ||
-                         (!g_modal_win && ev.button.windowID == main_id))) {
-                        mx = (float)ev.button.x;
-                        my = (float)ev.button.y;
-                        mouse_down = true;
-                        clicked_this_frame = true;
-                        g_dirty = 1;
-                    } else if (g_modal_win && ev.button.windowID == main_id) {
-                        SDL_RaiseWindow(g_modal_win);
+                    if (ev.button.button == SDL_BUTTON_LEFT) {
+                        if (g_modal_win && ev.button.windowID == modal_id) {
+                            modal_mx = (float)ev.button.x;
+                            modal_my = (float)ev.button.y;
+                            mouse_down = true;
+                            clicked_modal = true;
+                            g_modal_dirty = 1;
+                            g_dirty = 1;
+                        } else if (!g_modal_win && ev.button.windowID == main_id) {
+                            main_mx = (float)ev.button.x;
+                            main_my = (float)ev.button.y;
+                            mouse_down = true;
+                            clicked_main = true;
+                            g_main_dirty = 1;
+                            g_dirty = 1;
+                        } else if (g_modal_win && ev.button.windowID == main_id) {
+                            SDL_RaiseWindow(g_modal_win);
+                        }
                     }
                     break;
                 case SDL_MOUSEBUTTONUP:
                     if (ev.button.button == SDL_BUTTON_LEFT) {
-                        mx = (float)ev.button.x;
-                        my = (float)ev.button.y;
+                        if (g_modal_win && ev.button.windowID == modal_id) {
+                            modal_mx = (float)ev.button.x;
+                            modal_my = (float)ev.button.y;
+                            g_modal_dirty = 1;
+                        } else if (ev.button.windowID == main_id) {
+                            main_mx = (float)ev.button.x;
+                            main_my = (float)ev.button.y;
+                            g_main_dirty = 1;
+                        }
                         mouse_down = false;
                         g_dirty = 1;
                     }
@@ -1290,6 +1438,8 @@ int main(int argc, char **argv) {
                     pthread_mutex_lock(&g_ui_mtx);
                     zl_ui_on_text_input(&g_ui, ev.text.text);
                     pthread_mutex_unlock(&g_ui_mtx);
+                    g_modal_dirty = 1;
+                    g_main_dirty = 1;
                     g_dirty = 1;
                     break;
                 case SDL_KEYDOWN: {
@@ -1307,6 +1457,8 @@ int main(int argc, char **argv) {
                         zl_ui_on_key(&g_ui, kc, ctrl);
                         if (!handle_pending_action_unlocked()) running = false;
                         pthread_mutex_unlock(&g_ui_mtx);
+                        g_modal_dirty = 1;
+                        g_main_dirty = 1;
                         g_dirty = 1;
                     }
                     break;
@@ -1314,9 +1466,15 @@ int main(int argc, char **argv) {
                 case SDL_MOUSEWHEEL: {
                     float dy = (float)ev.wheel.y;
                     wheel_dy += dy;
+                    bool on_modal = (g_modal_win && ev.wheel.windowID == modal_id);
                     pthread_mutex_lock(&g_ui_mtx);
-                    zl_ui_handle_scroll(&g_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(), mx, dy);
+                    Clay_SetCurrentContext(on_modal && g_modal_clay_ctx ? g_modal_clay_ctx : g_main_clay_ctx);
+                    zc_clay_gles_set_sdl_window(on_modal ? g_modal_win : g_win);
+                    zl_ui_handle_scroll(&g_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(),
+                                        on_modal ? modal_mx : main_mx, dy);
                     pthread_mutex_unlock(&g_ui_mtx);
+                    if (on_modal) g_modal_dirty = 1;
+                    else g_main_dirty = 1;
                     g_dirty = 1;
                     break;
                 }
@@ -1335,6 +1493,7 @@ int main(int argc, char **argv) {
                             zl_ui_begin_mod_source(&g_ui, ev.drop.file);
                         }
                         pthread_mutex_unlock(&g_ui_mtx);
+                        g_main_dirty = 1;
                         g_dirty = 1;
                     }
                     if (ev.drop.file) SDL_free(ev.drop.file);
@@ -1346,6 +1505,42 @@ int main(int argc, char **argv) {
         }
 
         if (!running) break;
+
+        /* Apply completed asynchronous zenity/kdialog picker result on UI thread */
+        {
+            bool b_done = false, b_ok = false;
+            ZlPlatformAction b_act = ZL_ACTION_NONE;
+            char b_path[ZL_PATH_MAX] = {0};
+            pthread_mutex_lock(&g_browse_mtx);
+            if (g_browse_done) {
+                g_browse_done = false;
+                b_done = true;
+                b_ok = g_browse_ok;
+                b_act = g_browse_action;
+                if (b_ok) snprintf(b_path, sizeof(b_path), "%s", g_browse_picked);
+            }
+            pthread_mutex_unlock(&g_browse_mtx);
+            if (b_done) {
+                if (b_ok && b_path[0]) {
+                    pthread_mutex_lock(&g_ui_mtx);
+                    if (b_act == ZL_ACTION_PICK_ZUMA_DIR) {
+                        zl_ui_set_game_dir(&g_ui, b_path);
+                    } else if (b_act == ZL_ACTION_PICK_MOD_ARCHIVE || b_act == ZL_ACTION_PICK_MOD_DIR) {
+                        zl_ui_begin_mod_source(&g_ui, b_path);
+                    } else if (b_act == ZL_ACTION_PICK_ZC_LOCAL_FILE) {
+                        g_ui.zc_opts.from_local_file = true;
+                        snprintf(g_ui.zc_opts.local_pkg_path, sizeof(g_ui.zc_opts.local_pkg_path), "%s", b_path);
+                    }
+                    pthread_mutex_unlock(&g_ui_mtx);
+                }
+                mouse_down = false;
+                g_main_dirty = 1;
+                g_modal_dirty = 1;
+                g_dirty = 1;
+                if (g_modal_win) SDL_RaiseWindow(g_modal_win);
+                else if (g_win) SDL_RaiseWindow(g_win);
+            }
+        }
 
         uint32_t now = SDL_GetTicks();
         float dt = (float)(now - last_ticks) / 1000.0f;
@@ -1359,6 +1554,8 @@ int main(int argc, char **argv) {
         if (!want_modal && g_modal_win) {
             destroy_modal_window();
             SDL_RaiseWindow(g_win);
+            g_main_dirty = 1;
+            g_main_warmup_frames = 1;
             g_dirty = 1;
         } else if (want_modal && (!g_modal_win || spec_kind != g_modal_kind || strcmp(spec_title, g_modal_title) != 0)) {
             if (g_modal_win) destroy_modal_window();
@@ -1374,52 +1571,85 @@ int main(int argc, char **argv) {
                 snprintf(g_modal_title, sizeof(g_modal_title), "%s", spec_title);
                 g_modal_w = spec_w;
                 g_modal_h = spec_h;
+                modal_mx = -1.0f;
+                modal_my = -1.0f;
+                mouse_down = false;
                 center_modal_on_parent(g_modal_win, g_win, spec_w, spec_h);
                 SDL_RaiseWindow(g_modal_win);
+                g_main_dirty = 1;
+                g_modal_dirty = 1;
+                g_modal_warmup_frames = 2;
                 g_dirty = 1;
             }
         }
 
-        if (g_dirty || g_worker_active || g_ui.copy_log_ticks > 0) {
+        if (g_dirty || g_main_dirty || g_modal_dirty || g_main_warmup_frames > 0 || g_modal_warmup_frames > 0 || g_worker_active || g_ui.copy_log_ticks > 0) {
             const ZlThemePalette *pal = zl_ui_palette(g_ui.cfg.theme);
             float cr = (float)((pal->workspace_bg >> 24) & 0xFFu) / 255.0f;
             float cg = (float)((pal->workspace_bg >> 16) & 0xFFu) / 255.0f;
             float cb = (float)((pal->workspace_bg >>  8) & 0xFFu) / 255.0f;
 
-            zc_clay_gles_set_sdl_window(g_win);
-            if (zc_clay_gles_begin_frame(cr, cg, cb)) {
-                float lw = zc_clay_gles_logical_w();
-                float lh = zc_clay_gles_logical_h();
-                Clay_SetLayoutDimensions((Clay_Dimensions){ lw, lh });
-                Clay_SetPointerState((Clay_Vector2){ g_modal_win ? -1.0f : mx, g_modal_win ? -1.0f : my },
-                                     !g_modal_win && (clicked_this_frame || mouse_down));
-                Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, dt);
+            if (!g_modal_win || g_main_dirty || g_main_warmup_frames > 0) {
+                Clay_SetCurrentContext(g_main_clay_ctx);
+                zc_clay_gles_set_sdl_window(g_win);
+                if (zc_clay_gles_begin_frame(cr, cg, cb)) {
+                    float lw = zc_clay_gles_logical_w();
+                    float lh = zc_clay_gles_logical_h();
+                    float ux = g_modal_win ? -1.0f : main_mx;
+                    float uy = g_modal_win ? -1.0f : main_my;
+                    bool udown = !g_modal_win && mouse_down;
+                    Clay_SetLayoutDimensions((Clay_Dimensions){ lw, lh });
+                    if (!g_modal_win && clicked_main) {
+                        zl_clay_dispatch_click(ux, uy, udown);
+                    } else {
+                        Clay_SetPointerState((Clay_Vector2){ ux, uy }, udown);
+                    }
+                    Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, dt);
 
-                Clay_BeginLayout();
-                zl_ui_build_clay_tree(&g_ui, lw, lh, g_modal_win ? -1.0f : mx, g_modal_win ? -1.0f : my,
-                                      !g_modal_win && clicked_this_frame, wheel_dy);
-                Clay_RenderCommandArray cmds = Clay_EndLayout(dt);
-                zc_clay_gles_render_commands(cmds);
-                zc_clay_gles_end_frame();
+                    Clay_BeginLayout();
+                    zl_ui_build_clay_tree(&g_ui, lw, lh, ux, uy, !g_modal_win && clicked_main, wheel_dy);
+                    Clay_RenderCommandArray cmds = Clay_EndLayout(dt);
+                    zc_clay_gles_render_commands(cmds);
+                    zc_clay_gles_end_frame();
+                }
+                g_main_dirty = 0;
+                if (g_main_warmup_frames > 0) g_main_warmup_frames--;
             }
 
-            if (g_modal_win && zl_ui_get_modal_spec(&g_ui, NULL, NULL, 0, NULL, NULL)) {
+            if (g_modal_win && zl_ui_get_modal_spec(&g_ui, NULL, NULL, 0, NULL, NULL) && g_modal_clay_ctx) {
+                Clay_SetCurrentContext(g_modal_clay_ctx);
                 zc_clay_gles_set_sdl_window(g_modal_win);
                 if (zc_clay_gles_begin_frame(cr, cg, cb)) {
                     float mlw = zc_clay_gles_logical_w();
                     float mlh = zc_clay_gles_logical_h();
                     Clay_SetLayoutDimensions((Clay_Dimensions){ mlw, mlh });
-                    Clay_SetPointerState((Clay_Vector2){ mx, my }, clicked_this_frame || mouse_down);
+                    if (clicked_modal) {
+                        zl_clay_dispatch_click(modal_mx, modal_my, mouse_down);
+                    } else {
+                        Clay_SetPointerState((Clay_Vector2){ modal_mx, modal_my }, mouse_down);
+                    }
                     Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, dt);
 
                     Clay_BeginLayout();
-                    zl_ui_build_modal_clay_tree(&g_ui, mlw, mlh, mx, my, clicked_this_frame, wheel_dy);
+                    zl_ui_build_modal_clay_tree(&g_ui, mlw, mlh, modal_mx, modal_my, clicked_modal, wheel_dy);
                     Clay_RenderCommandArray mcmds = Clay_EndLayout(dt);
                     zc_clay_gles_render_commands(mcmds);
                     zc_clay_gles_end_frame();
                 }
+                g_modal_dirty = 0;
+                if (g_modal_warmup_frames > 0) g_modal_warmup_frames--;
             }
 
+            if (clicked_main || clicked_modal || g_ui.pending_action != ZL_ACTION_NONE) {
+                if (clicked_main || g_ui.pending_action != ZL_ACTION_NONE) {
+                    g_main_dirty = 1;
+                    g_main_warmup_frames = 1;
+                }
+                if (clicked_modal || g_ui.pending_action != ZL_ACTION_NONE) {
+                    g_modal_dirty = 1;
+                    g_modal_warmup_frames = 1;
+                }
+            }
             if (!handle_pending_action_unlocked()) {
                 running = false;
             }
@@ -1429,7 +1659,11 @@ int main(int argc, char **argv) {
     }
 
     destroy_modal_window();
+    if (g_main_clay_ctx) Clay_SetCurrentContext(g_main_clay_ctx);
     zc_clay_gles_shutdown();
+    free(g_modal_clay_mem);
+    g_modal_clay_mem = NULL;
+    g_modal_clay_ctx = NULL;
     SDL_GL_DeleteContext(g_gl_ctx);
     SDL_DestroyWindow(g_win);
     SDL_Quit();

@@ -620,7 +620,14 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeRenderFrame(JNIEnv *env, jcl
         s_wheel_dy = 0.0f;
 
         Clay_SetLayoutDimensions((Clay_Dimensions){ lw, lh });
-        Clay_SetPointerState((Clay_Vector2){ s_ptr_x, s_ptr_y }, clk || s_ptr_down);
+        if (clk) {
+            Clay_SetPointerState((Clay_Vector2){ -1.0f, -1.0f }, false);
+            Clay_SetPointerState((Clay_Vector2){ -1.0f, -1.0f }, false);
+            Clay_SetPointerState((Clay_Vector2){ s_ptr_x, s_ptr_y }, true);
+            Clay_SetPointerState((Clay_Vector2){ s_ptr_x, s_ptr_y }, s_ptr_down);
+        } else {
+            Clay_SetPointerState((Clay_Vector2){ s_ptr_x, s_ptr_y }, s_ptr_down);
+        }
         Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, dt_sec > 0.0f ? dt_sec : 0.016f);
 
         Clay_BeginLayout();

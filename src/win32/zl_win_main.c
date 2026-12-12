@@ -46,6 +46,9 @@ typedef struct {
     char      modal_title[160];
     ZlUiState ui;
     uint8_t  *clay_mem;
+    Clay_Context *main_clay_ctx;
+    uint8_t  *modal_clay_mem;
+    Clay_Context *modal_clay_ctx;
     HDC       measure_dc;
     HDC       mem_dc;
     HBITMAP   mem_bmp;
@@ -182,22 +185,25 @@ static void ensure_backbuffer(int w, int h) {
     }
 }
 
-static void render_clay_to_dib(int w, int h, bool pointer_pressed_this_frame, bool is_modal) {
+static void render_clay_to_dib(int w, int h, bool pointer_down_state, bool is_modal) {
     ensure_backbuffer(w, h);
     if (!g_app.mem_dc) return;
+
+    Clay_Context *ctx = (is_modal && g_app.modal_clay_ctx) ? g_app.modal_clay_ctx : g_app.main_clay_ctx;
+    if (ctx) Clay_SetCurrentContext(ctx);
 
     float mx = is_modal ? g_app.modal_mouse_x : (g_app.modal_hwnd ? -1.0f : g_app.mouse_x);
     float my = is_modal ? g_app.modal_mouse_y : (g_app.modal_hwnd ? -1.0f : g_app.mouse_y);
 
     Clay_SetLayoutDimensions((Clay_Dimensions){ (float)w, (float)h });
-    Clay_SetPointerState((Clay_Vector2){ mx, my }, pointer_pressed_this_frame);
+    Clay_SetPointerState((Clay_Vector2){ mx, my }, pointer_down_state);
     Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, 0.016f);
 
     Clay_BeginLayout();
     if (is_modal) {
-        zl_ui_build_modal_clay_tree(&g_app.ui, (float)w, (float)h, mx, my, pointer_pressed_this_frame, g_app.wheel_dy);
+        zl_ui_build_modal_clay_tree(&g_app.ui, (float)w, (float)h, mx, my, pointer_down_state, g_app.wheel_dy);
     } else {
-        zl_ui_build_clay_tree(&g_app.ui, (float)w, (float)h, mx, my, pointer_pressed_this_frame, g_app.wheel_dy);
+        zl_ui_build_clay_tree(&g_app.ui, (float)w, (float)h, mx, my, pointer_down_state, g_app.wheel_dy);
     }
     Clay_RenderCommandArray cmds = Clay_EndLayout(0.016f);
 
@@ -627,13 +633,25 @@ static void start_worker(ZlWorkKind kind, const char *title) {
 static void sync_modal_window_win32(HWND main_hwnd);
 static void process_pending_ui_action(HWND hwnd);
 
+static void dispatch_win32_click(HWND hwnd, int rw, int rh, float mx, float my, bool is_modal) {
+    Clay_Context *ctx = (is_modal && g_app.modal_clay_ctx) ? g_app.modal_clay_ctx : g_app.main_clay_ctx;
+    if (ctx) Clay_SetCurrentContext(ctx);
+    Clay_SetLayoutDimensions((Clay_Dimensions){ (float)rw, (float)rh });
+    Clay_SetPointerState((Clay_Vector2){ -1.0f, -1.0f }, false);
+    Clay_SetPointerState((Clay_Vector2){ -1.0f, -1.0f }, false);
+    Clay_SetPointerState((Clay_Vector2){ mx, my }, true);
+    render_clay_to_dib(rw, rh, true, is_modal);
+    process_pending_ui_action(hwnd);
+    sync_modal_window_win32(g_app.hwnd ? g_app.hwnd : hwnd);
+}
+
 static LRESULT CALLBACK ModalWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE:
             update_titlebar_theme(hwnd, g_app.ui.cfg.theme == 0);
             return 0;
         case WM_CLOSE:
-            if (!g_app.ui.busy) g_app.ui.modal = ZL_MODAL_NONE;
+            zl_ui_close_modal(&g_app.ui);
             sync_modal_window_win32(g_app.hwnd);
             return 0;
         case WM_MOUSEMOVE:
@@ -648,16 +666,25 @@ static LRESULT CALLBACK ModalWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             {
                 RECT rc;
                 GetClientRect(hwnd, &rc);
-                render_clay_to_dib(rc.right - rc.left, rc.bottom - rc.top, true, true);
-                process_pending_ui_action(hwnd);
-                sync_modal_window_win32(g_app.hwnd);
+                dispatch_win32_click(hwnd, rc.right - rc.left, rc.bottom - rc.top,
+                                     g_app.modal_mouse_x, g_app.modal_mouse_y, true);
             }
+            if (g_app.hwnd) InvalidateRect(g_app.hwnd, NULL, FALSE);
             if (g_app.modal_hwnd) InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
             return 0;
         case WM_LBUTTONUP:
             g_app.modal_mouse_down = false;
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
+        case WM_MOUSEWHEEL: {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            float dy = (float)GET_WHEEL_DELTA_WPARAM(wParam) / 120.0f;
+            if (g_app.modal_clay_ctx) Clay_SetCurrentContext(g_app.modal_clay_ctx);
+            zl_ui_handle_scroll(&g_app.ui, (float)(rc.right - rc.left), (float)(rc.bottom - rc.top), g_app.modal_mouse_x, dy);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         case WM_CHAR:
             if (wParam >= 32 && wParam < 127) {
                 char buf[2] = { (char)wParam, '\0' };
@@ -687,7 +714,7 @@ static LRESULT CALLBACK ModalWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             GetClientRect(hwnd, &rc);
             int w = rc.right - rc.left;
             int h = rc.bottom - rc.top;
-            render_clay_to_dib(w, h, false, true);
+            render_clay_to_dib(w, h, g_app.modal_mouse_down, true);
             if (g_app.mem_dc) BitBlt(hdc, 0, 0, w, h, g_app.mem_dc, 0, 0, SRCCOPY);
             EndPaint(hwnd, &ps);
             return 0;
@@ -939,6 +966,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     zl_ui_begin_mod_source(&g_app.ui, drop_path);
                 }
                 g_app.dirty = true;
+                sync_modal_window_win32(hwnd);
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             DragFinish(hDrop);
@@ -966,11 +994,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             {
                 RECT rc;
                 GetClientRect(hwnd, &rc);
-                render_clay_to_dib(rc.right - rc.left, rc.bottom - rc.top, true, false);
-                process_pending_ui_action(hwnd);
+                dispatch_win32_click(hwnd, rc.right - rc.left, rc.bottom - rc.top,
+                                     g_app.mouse_x, g_app.mouse_y, false);
             }
             g_app.dirty = true;
-            sync_modal_window_win32(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
             if (g_app.modal_hwnd) InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
             return 0;
@@ -983,6 +1010,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             RECT rc;
             GetClientRect(hwnd, &rc);
             float dy = (float)GET_WHEEL_DELTA_WPARAM(wParam) / 120.0f;
+            if (g_app.main_clay_ctx) Clay_SetCurrentContext(g_app.main_clay_ctx);
             zl_ui_handle_scroll(&g_app.ui, (float)(rc.right - rc.left), (float)(rc.bottom - rc.top), g_app.mouse_x, dy);
             g_app.dirty = true;
             InvalidateRect(hwnd, NULL, FALSE);
@@ -1010,6 +1038,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 zl_ui_on_key(&g_app.ui, kc, ctrl);
                 process_pending_ui_action(hwnd);
                 g_app.dirty = true;
+                sync_modal_window_win32(hwnd);
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -1094,7 +1123,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             GetClientRect(hwnd, &rc);
             int w = rc.right - rc.left;
             int h = rc.bottom - rc.top;
-            render_clay_to_dib(w, h, false, false);
+            render_clay_to_dib(w, h, g_app.mouse_down, false);
             if (g_app.mem_dc) {
                 BitBlt(hdc, 0, 0, w, h, g_app.mem_dc, 0, 0, SRCCOPY);
             }
@@ -1207,8 +1236,14 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     uint32_t mem_sz = Clay_MinMemorySize();
     g_app.clay_mem = (uint8_t *)calloc(1, mem_sz);
     Clay_Arena arena = Clay_CreateArenaWithCapacityAndMemory(mem_sz, g_app.clay_mem);
-    Clay_Initialize(arena, (Clay_Dimensions){ 840.0f, 600.0f }, (Clay_ErrorHandler){ handle_clay_err, NULL });
+    g_app.main_clay_ctx = Clay_Initialize(arena, (Clay_Dimensions){ 840.0f, 600.0f }, (Clay_ErrorHandler){ handle_clay_err, NULL });
     Clay_SetMeasureTextFunction(measure_clay_text, NULL);
+
+    g_app.modal_clay_mem = (uint8_t *)calloc(1, mem_sz);
+    Clay_Arena m_arena = Clay_CreateArenaWithCapacityAndMemory(mem_sz, g_app.modal_clay_mem);
+    g_app.modal_clay_ctx = Clay_Initialize(m_arena, (Clay_Dimensions){ 560.0f, 400.0f }, (Clay_ErrorHandler){ handle_clay_err, NULL });
+    Clay_SetMeasureTextFunction(measure_clay_text, NULL);
+    Clay_SetCurrentContext(g_app.main_clay_ctx);
 
     zl_ui_init(&g_app.ui, cli_dir[0] ? cli_dir : self_dir);
 

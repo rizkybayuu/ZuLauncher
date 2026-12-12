@@ -760,6 +760,7 @@ static void on_click_mod_item(Clay_ElementId id, Clay_PointerData pd, void *ud) 
     ZlRowCtx *rc = (ZlRowCtx *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !rc->st->busy &&
         rc->index >= 0 && rc->index < rc->st->catalog.mod_count) {
+        if (Clay_PointerOver(CLAY_IDI("DelMod", (uint32_t)rc->index))) return;
         rc->st->open_menu = 0;
         snprintf(rc->st->cfg.selected_mod, sizeof(rc->st->cfg.selected_mod), "%s",
                  rc->st->catalog.mods[rc->index].name);
@@ -773,6 +774,7 @@ static void on_click_patch_item(Clay_ElementId id, Clay_PointerData pd, void *ud
     ZlRowCtx *rc = (ZlRowCtx *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !rc->st->busy &&
         rc->index >= 0 && rc->index < rc->st->catalog.patch_count) {
+        if (Clay_PointerOver(CLAY_IDI("DelPatch", (uint32_t)rc->index))) return;
         rc->st->open_menu = 0;
         snprintf(rc->st->cfg.selected_patch, sizeof(rc->st->cfg.selected_patch), "%s",
                  rc->st->catalog.patches[rc->index].name);
@@ -1216,16 +1218,38 @@ static void on_click_close_menu(Clay_ElementId id, Clay_PointerData pd, void *ud
     }
 }
 
+static void on_click_close_zc_combo(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) st->open_zc_combo = 0;
+}
+
+static void on_click_close_pref_combo(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) st->open_pref_combo = 0;
+}
+
+void zl_ui_close_modal(ZlUiState *st) {
+    if (!st || st->busy) return;
+    if (st->modal == ZL_MODAL_GITHUB || st->modal == ZL_MODAL_GITLAB) {
+        st->modal = st->auth_return_modal;
+        st->auth_return_modal = ZL_MODAL_NONE;
+        return;
+    }
+    if (st->modal == ZL_MODAL_MOD_CONFIRM) {
+        zl_probe_cleanup(&st->mod_probe);
+    }
+    st->open_zc_combo = 0;
+    st->open_pref_combo = 0;
+    st->modal = ZL_MODAL_NONE;
+}
+
 static void on_click_close_modal(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
-        if (st->modal == ZL_MODAL_MOD_CONFIRM) {
-            zl_probe_cleanup(&st->mod_probe);
-        }
-        st->open_zc_combo = 0;
-        st->open_pref_combo = 0;
-        st->modal = ZL_MODAL_NONE;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        zl_ui_close_modal(st);
     }
 }
 
@@ -1561,7 +1585,7 @@ static void render_combobox(
     void (*cb)(Clay_ElementId, Clay_PointerData, void *),
     void *ud
 ) {
-    Clay_ElementId eid = CLAY_SIDI(c_str(eid_name), 0);
+    Clay_ElementId eid = CLAY_SID(c_str(eid_name));
     bool hov = !disabled && (is_open || Clay_PointerOver(eid));
     uint32_t bg = disabled ? (dark ? 0x1A1E26FFu : 0xE8ECF2FFu)
                 : (dark ? (hov ? 0x262C38FFu : 0x20242CFFu) : (hov ? 0xF5F8FDFFu : 0xFFFFFFFFu));
@@ -2091,6 +2115,12 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
         }
 
         if (st->open_zc_combo != 0) {
+            CLAY(CLAY_ID("ZCDropComboBg"), {
+                .floating = { .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = 115 },
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } }
+            }) {
+                Clay_OnHover(on_click_close_zc_combo, st);
+            }
             Clay_ElementId anc = (st->open_zc_combo == 1) ? CLAY_ID("ZCComboRes") : CLAY_ID("ZCComboSph");
             Clay_ElementData aed = Clay_GetElementData(anc);
             float dd_w = (aed.found && aed.boundingBox.width > 100.0f) ? aed.boundingBox.width : 320.0f;
@@ -2498,6 +2528,12 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
         }
 
         if (st->open_pref_combo != 0) {
+            CLAY(CLAY_ID("ZLPrefComboBg"), {
+                .floating = { .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = 115 },
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } }
+            }) {
+                Clay_OnHover(on_click_close_pref_combo, st);
+            }
             Clay_ElementId anc = (st->open_pref_combo == 1) ? CLAY_ID("PrefComboTheme") : CLAY_ID("PrefComboUpd");
             Clay_ElementData aed = Clay_GetElementData(anc);
             float dd_w = (aed.found && aed.boundingBox.width > 60.0f) ? aed.boundingBox.width : 140.0f;
@@ -2891,7 +2927,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
             };
             const char *m_ids[4] = { "ZCMenuBtnFile", "ZCMenuBtnView", "ZCMenuBtnSettings", "ZCMenuBtnHelp" };
             for (int m = 0; m < 4; ++m) {
-                Clay_ElementId meid = CLAY_SIDI(c_str(m_ids[m]), 0);
+                Clay_ElementId meid = CLAY_SID(c_str(m_ids[m]));
                 bool active = (st->open_menu == m + 1);
                 bool hilite = (st->modal == ZL_MODAL_NONE) && (active || Clay_PointerOver(meid));
                 uint32_t mbg = hilite ? (dark ? 0x263652FFu : 0xDCE8FAFFu) : 0x00000000u;
@@ -3517,8 +3553,8 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
         /* 6. Top Menu Dropdown Popups + Cascading Submenus (1:1 ZuCompleluxe Parity) */
         if (st->open_menu > 0 && st->modal == ZL_MODAL_NONE) {
             CLAY(CLAY_ID("ZLDropBackdrop"), {
-                .floating = { .attachTo = CLAY_ATTACH_TO_ROOT, .zIndex = 35 },
-                .layout = { .sizing = { CLAY_SIZING_FIXED(win_w), CLAY_SIZING_FIXED(win_h) } }
+                .floating = { .attachTo = CLAY_ATTACH_TO_ROOT, .offset = { 0, ZL_UI_MENU_BAR_H }, .zIndex = 35 },
+                .layout = { .sizing = { CLAY_SIZING_FIXED(win_w), CLAY_SIZING_FIXED(win_h - ZL_UI_MENU_BAR_H) } }
             }) {
                 Clay_OnHover(on_click_close_menu, st);
             }
@@ -3639,7 +3675,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                     .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(mpopup_bd) },
                     .floating = {
                         .attachTo = CLAY_ATTACH_TO_ELEMENT_WITH_ID,
-                        .parentId = CLAY_ID("ZCMViewTheme").id,
+                        .parentId = CLAY_IDI("ZCMViewTheme", 0).id,
                         .attachPoints = { .element = CLAY_ATTACH_POINT_LEFT_TOP, .parent = CLAY_ATTACH_POINT_RIGHT_TOP },
                         .offset = { 2, -3 },
                         .zIndex = 55
@@ -3657,7 +3693,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                     .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(mpopup_bd) },
                     .floating = {
                         .attachTo = CLAY_ATTACH_TO_ELEMENT_WITH_ID,
-                        .parentId = CLAY_ID("ZCMHelpAutoUpd").id,
+                        .parentId = CLAY_IDI("ZCMHelpAutoUpd", 0).id,
                         .attachPoints = { .element = CLAY_ATTACH_POINT_LEFT_TOP, .parent = CLAY_ATTACH_POINT_RIGHT_TOP },
                         .offset = { 2, -3 },
                         .zIndex = 55

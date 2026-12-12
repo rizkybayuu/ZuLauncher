@@ -187,10 +187,11 @@ void zl_ui_on_text_input(ZlUiState *st, const char *utf8_text);
 void zl_ui_on_key(ZlUiState *st, int key_code, bool ctrl_down);
 void zl_ui_paste_token(ZlUiState *st, const char *clip_text);
 
-/* Modal launchers usable from CLI/host shortcuts. */
+/* Modal launchers & close helper usable from CLI/host shortcuts. */
 void zl_ui_open_auth_modal(ZlUiState *st, int prov, ZlModalKind return_modal);
 void zl_ui_open_updates_modal(ZlUiState *st, bool trigger_check);
 void zl_ui_open_zupather_modal(ZlUiState *st, bool trigger_check);
+void zl_ui_close_modal(ZlUiState *st);
 
 #ifdef __cplusplus
 }

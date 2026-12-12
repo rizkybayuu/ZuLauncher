@@ -51,12 +51,40 @@ typedef enum {
 static ZlUiState       g_ui;
 static pthread_mutex_t g_ui_mtx = PTHREAD_MUTEX_INITIALIZER;
 static SDL_Window     *g_win = NULL;
+static SDL_Window     *g_modal_win = NULL;
 static SDL_GLContext   g_gl_ctx = NULL;
+static int             g_modal_kind = 0;
+static char            g_modal_title[160] = {0};
+static int             g_modal_w = 520;
+static int             g_modal_h = 280;
 static char            g_self_dir[ZL_PATH_MAX] = {0};
 static char          **g_orig_argv = NULL;
 static volatile int    g_worker_active = 0;
 static volatile int    g_dirty = 1;
 static volatile int    g_should_exit = 0;
+
+static void destroy_modal_window(void) {
+    if (g_modal_win) {
+        if (g_win) zc_clay_gles_set_sdl_window(g_win);
+        SDL_DestroyWindow(g_modal_win);
+        g_modal_win = NULL;
+        g_modal_kind = 0;
+        g_modal_title[0] = '\0';
+        g_dirty = 1;
+    }
+}
+
+static void center_modal_on_parent(SDL_Window *modal, SDL_Window *parent, int mw, int mh) {
+    if (!modal || !parent) return;
+    int px = 0, py = 0, pw = 780, ph = 756;
+    SDL_GetWindowPosition(parent, &px, &py);
+    SDL_GetWindowSize(parent, &pw, &ph);
+    int mx = px + (pw - mw) / 2;
+    int my = py + (ph - mh) / 2;
+    if (mx < 0) mx = 0;
+    if (my < 0) my = 0;
+    SDL_SetWindowPosition(modal, mx, my);
+}
 
 static void get_self_exe_dir(char *out, size_t cap) {
     char exe[ZL_PATH_MAX];
@@ -841,6 +869,15 @@ static bool handle_pending_action_unlocked(void) {
                 }
             }
             break;
+        case ZL_ACTION_COPY_LOG: {
+            char *buf = (char *)malloc(65536);
+            if (buf) {
+                zl_ui_format_all_logs(&g_ui, buf, 65536);
+                SDL_SetClipboardText(buf);
+                free(buf);
+            }
+            break;
+        }
         case ZL_ACTION_OPEN_URL:
             open_url_linux(g_ui.pending_url);
             break;
@@ -992,6 +1029,7 @@ static void setup_launcher_icon(SDL_Window *win) {
         uint8_t *rgba = NULL;
         int w = 0, h = 0;
         if (load_png_rgba(cands[i], &rgba, &w, &h) && rgba && w > 0 && h > 0) {
+            zc_clay_gles_set_app_icon_rgba(rgba, w, h);
             SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormatFrom(
                 rgba, w, h, 32, w * 4, SDL_PIXELFORMAT_RGBA32);
             if (surf) {
@@ -1059,12 +1097,13 @@ int main(int argc, char **argv) {
 
     g_win = SDL_CreateWindow("ZuLauncher " ZL_VERSION_STR,
                              SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                             860, 620, win_flags);
+                             780, 756, win_flags);
     if (!g_win) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
         return 1;
     }
+    SDL_SetWindowMinimumSize(g_win, 640, 628);
     setup_launcher_icon(g_win);
 
     g_gl_ctx = SDL_GL_CreateContext(g_win);
@@ -1117,15 +1156,29 @@ int main(int argc, char **argv) {
         float cr = (float)((pal->workspace_bg >> 24) & 0xFFu) / 255.0f;
         float cg = (float)((pal->workspace_bg >> 16) & 0xFFu) / 255.0f;
         float cb = (float)((pal->workspace_bg >>  8) & 0xFFu) / 255.0f;
-        float lw = zc_clay_gles_logical_w();
-        float lh = zc_clay_gles_logical_h();
+        int sw = 780, sh = 756;
+        bool shot_modal = zl_ui_get_modal_spec(&g_ui, NULL, NULL, 0, &sw, &sh);
+        if (shot_modal) {
+            SDL_SetWindowMinimumSize(g_win, sw, sh);
+            SDL_SetWindowSize(g_win, sw, sh);
+            int dw = sw, dh = sh;
+            SDL_GL_GetDrawableSize(g_win, &dw, &dh);
+            float dens = (sw > 0 && dw > 0) ? ((float)dw / (float)sw) : 1.0f;
+            zc_clay_gles_resize(dw, dh, dens);
+        }
         for (int f = 0; f < 3; ++f) {
             if (zc_clay_gles_begin_frame(cr, cg, cb)) {
+                float lw = zc_clay_gles_logical_w();
+                float lh = zc_clay_gles_logical_h();
                 Clay_SetLayoutDimensions((Clay_Dimensions){ lw, lh });
                 Clay_SetPointerState((Clay_Vector2){ -1.0f, -1.0f }, false);
                 Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, 0.016f);
                 Clay_BeginLayout();
-                zl_ui_build_clay_tree(&g_ui, lw, lh, -1.0f, -1.0f, false, 0.0f);
+                if (shot_modal) {
+                    zl_ui_build_modal_clay_tree(&g_ui, lw, lh, -1.0f, -1.0f, false, 0.0f);
+                } else {
+                    zl_ui_build_clay_tree(&g_ui, lw, lh, -1.0f, -1.0f, false, 0.0f);
+                }
                 Clay_RenderCommandArray cmds = Clay_EndLayout(0.016f);
                 zc_clay_gles_render_commands(cmds);
                 if (f == 2) {
@@ -1170,8 +1223,11 @@ int main(int argc, char **argv) {
             running = false;
             break;
         }
+        Uint32 main_id = SDL_GetWindowID(g_win);
+        Uint32 modal_id = g_modal_win ? SDL_GetWindowID(g_modal_win) : 0;
+
         SDL_Event ev;
-        int wait_ms = (g_dirty || g_worker_active) ? 16 : 250;
+        int wait_ms = (g_dirty || g_worker_active || g_ui.copy_log_ticks > 0) ? 16 : 250;
         bool has_ev = (SDL_WaitEventTimeout(&ev, wait_ms) == 1);
 
         float wheel_dy = 0.0f;
@@ -1180,27 +1236,46 @@ int main(int argc, char **argv) {
         while (has_ev) {
             switch (ev.type) {
                 case SDL_QUIT:
-                    running = false;
+                    if (!g_modal_win) running = false;
                     break;
                 case SDL_WINDOWEVENT:
-                    if (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
-                        ev.window.event == SDL_WINDOWEVENT_EXPOSED) {
-                        zc_clay_gles_set_sdl_window(g_win);
+                    if (ev.window.event == SDL_WINDOWEVENT_CLOSE) {
+                        if (g_modal_win && ev.window.windowID == modal_id) {
+                            pthread_mutex_lock(&g_ui_mtx);
+                            if (!g_ui.busy) g_ui.modal = ZL_MODAL_NONE;
+                            pthread_mutex_unlock(&g_ui_mtx);
+                            g_dirty = 1;
+                        } else if (ev.window.windowID == main_id) {
+                            if (g_modal_win) SDL_RaiseWindow(g_modal_win);
+                            else running = false;
+                        }
+                    } else if (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                               ev.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                               ev.window.event == SDL_WINDOWEVENT_SHOWN) {
+                        SDL_Window *tw = (g_modal_win && ev.window.windowID == modal_id) ? g_modal_win : g_win;
+                        zc_clay_gles_set_sdl_window(tw);
                         g_dirty = 1;
                     }
                     break;
                 case SDL_MOUSEMOTION:
-                    mx = (float)ev.motion.x;
-                    my = (float)ev.motion.y;
-                    g_dirty = 1;
+                    if ((g_modal_win && ev.motion.windowID == modal_id) ||
+                        (!g_modal_win && ev.motion.windowID == main_id)) {
+                        mx = (float)ev.motion.x;
+                        my = (float)ev.motion.y;
+                        g_dirty = 1;
+                    }
                     break;
                 case SDL_MOUSEBUTTONDOWN:
-                    if (ev.button.button == SDL_BUTTON_LEFT) {
+                    if (ev.button.button == SDL_BUTTON_LEFT &&
+                        ((g_modal_win && ev.button.windowID == modal_id) ||
+                         (!g_modal_win && ev.button.windowID == main_id))) {
                         mx = (float)ev.button.x;
                         my = (float)ev.button.y;
                         mouse_down = true;
                         clicked_this_frame = true;
                         g_dirty = 1;
+                    } else if (g_modal_win && ev.button.windowID == main_id) {
+                        SDL_RaiseWindow(g_modal_win);
                     }
                     break;
                 case SDL_MOUSEBUTTONUP:
@@ -1246,7 +1321,7 @@ int main(int argc, char **argv) {
                     break;
                 }
                 case SDL_DROPFILE:
-                    if (ev.drop.file) {
+                    if (ev.drop.file && !g_modal_win) {
                         pthread_mutex_lock(&g_ui_mtx);
                         if (zl_dir_exists(ev.drop.file)) {
                             ZlValidationReport vr;
@@ -1260,9 +1335,9 @@ int main(int argc, char **argv) {
                             zl_ui_begin_mod_source(&g_ui, ev.drop.file);
                         }
                         pthread_mutex_unlock(&g_ui_mtx);
-                        SDL_free(ev.drop.file);
                         g_dirty = 1;
                     }
+                    if (ev.drop.file) SDL_free(ev.drop.file);
                     break;
                 default:
                     break;
@@ -1272,40 +1347,88 @@ int main(int argc, char **argv) {
 
         if (!running) break;
 
-        if (g_dirty || g_worker_active) {
-            uint32_t now = SDL_GetTicks();
-            float dt = (float)(now - last_ticks) / 1000.0f;
-            if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
-            last_ticks = now;
+        uint32_t now = SDL_GetTicks();
+        float dt = (float)(now - last_ticks) / 1000.0f;
+        if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
+        last_ticks = now;
 
-            pthread_mutex_lock(&g_ui_mtx);
+        pthread_mutex_lock(&g_ui_mtx);
+        int spec_kind = 0, spec_w = 520, spec_h = 280;
+        char spec_title[160] = {0};
+        bool want_modal = zl_ui_get_modal_spec(&g_ui, &spec_kind, spec_title, sizeof(spec_title), &spec_w, &spec_h);
+        if (!want_modal && g_modal_win) {
+            destroy_modal_window();
+            SDL_RaiseWindow(g_win);
+            g_dirty = 1;
+        } else if (want_modal && (!g_modal_win || spec_kind != g_modal_kind || strcmp(spec_title, g_modal_title) != 0)) {
+            if (g_modal_win) destroy_modal_window();
+            int px = 0, py = 0, pw = 780, ph = 756;
+            SDL_GetWindowPosition(g_win, &px, &py);
+            SDL_GetWindowSize(g_win, &pw, &ph);
+            Uint32 mflags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
+            g_modal_win = SDL_CreateWindow(spec_title, px + (pw - spec_w) / 2, py + (ph - spec_h) / 2, spec_w, spec_h, mflags);
+            if (g_modal_win) {
+                setup_launcher_icon(g_modal_win);
+                SDL_SetWindowModalFor(g_modal_win, g_win);
+                g_modal_kind = spec_kind;
+                snprintf(g_modal_title, sizeof(g_modal_title), "%s", spec_title);
+                g_modal_w = spec_w;
+                g_modal_h = spec_h;
+                center_modal_on_parent(g_modal_win, g_win, spec_w, spec_h);
+                SDL_RaiseWindow(g_modal_win);
+                g_dirty = 1;
+            }
+        }
+
+        if (g_dirty || g_worker_active || g_ui.copy_log_ticks > 0) {
             const ZlThemePalette *pal = zl_ui_palette(g_ui.cfg.theme);
             float cr = (float)((pal->workspace_bg >> 24) & 0xFFu) / 255.0f;
             float cg = (float)((pal->workspace_bg >> 16) & 0xFFu) / 255.0f;
             float cb = (float)((pal->workspace_bg >>  8) & 0xFFu) / 255.0f;
 
+            zc_clay_gles_set_sdl_window(g_win);
             if (zc_clay_gles_begin_frame(cr, cg, cb)) {
                 float lw = zc_clay_gles_logical_w();
                 float lh = zc_clay_gles_logical_h();
                 Clay_SetLayoutDimensions((Clay_Dimensions){ lw, lh });
-                Clay_SetPointerState((Clay_Vector2){ mx, my }, clicked_this_frame || mouse_down);
+                Clay_SetPointerState((Clay_Vector2){ g_modal_win ? -1.0f : mx, g_modal_win ? -1.0f : my },
+                                     !g_modal_win && (clicked_this_frame || mouse_down));
                 Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, dt);
 
                 Clay_BeginLayout();
-                zl_ui_build_clay_tree(&g_ui, lw, lh, mx, my, clicked_this_frame, wheel_dy);
+                zl_ui_build_clay_tree(&g_ui, lw, lh, g_modal_win ? -1.0f : mx, g_modal_win ? -1.0f : my,
+                                      !g_modal_win && clicked_this_frame, wheel_dy);
                 Clay_RenderCommandArray cmds = Clay_EndLayout(dt);
                 zc_clay_gles_render_commands(cmds);
                 zc_clay_gles_end_frame();
+            }
+
+            if (g_modal_win && zl_ui_get_modal_spec(&g_ui, NULL, NULL, 0, NULL, NULL)) {
+                zc_clay_gles_set_sdl_window(g_modal_win);
+                if (zc_clay_gles_begin_frame(cr, cg, cb)) {
+                    float mlw = zc_clay_gles_logical_w();
+                    float mlh = zc_clay_gles_logical_h();
+                    Clay_SetLayoutDimensions((Clay_Dimensions){ mlw, mlh });
+                    Clay_SetPointerState((Clay_Vector2){ mx, my }, clicked_this_frame || mouse_down);
+                    Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, dt);
+
+                    Clay_BeginLayout();
+                    zl_ui_build_modal_clay_tree(&g_ui, mlw, mlh, mx, my, clicked_this_frame, wheel_dy);
+                    Clay_RenderCommandArray mcmds = Clay_EndLayout(dt);
+                    zc_clay_gles_render_commands(mcmds);
+                    zc_clay_gles_end_frame();
+                }
             }
 
             if (!handle_pending_action_unlocked()) {
                 running = false;
             }
             g_dirty = 0;
-            pthread_mutex_unlock(&g_ui_mtx);
         }
+        pthread_mutex_unlock(&g_ui_mtx);
     }
 
+    destroy_modal_window();
     zc_clay_gles_shutdown();
     SDL_GL_DeleteContext(g_gl_ctx);
     SDL_DestroyWindow(g_win);

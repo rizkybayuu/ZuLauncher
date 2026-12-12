@@ -56,11 +56,12 @@ typedef enum {
     ZL_ACTION_CHECK_ZUPATHER,
     ZL_ACTION_DOWNLOAD_ZUPATHER,
     ZL_ACTION_LAUNCH_ZUPATHER,
+    ZL_ACTION_COPY_LOG,
     ZL_ACTION_OPEN_URL,
     ZL_ACTION_EXIT
 } ZlPlatformAction;
 
-#define ZL_MAX_LOG_LINES 14
+#define ZL_MAX_LOG_LINES 256
 
 typedef struct {
     char                game_root[ZL_PATH_MAX];
@@ -73,14 +74,33 @@ typedef struct {
 
     /* Menu bar state (0=none, 1=File, 2=View, 3=Settings, 4=Help) */
     int                 open_menu;
+    bool                show_view_theme_sub;
+    bool                show_help_autoupd_sub;
 
-    /* Scroll offsets for dual rectangular panes (Left = Mods, Right = Patches) */
+    /* Segmented mode switch matching ZuCompleluxe ZCToolbar (false=Vanilla, true=Mods & Patches) */
+    bool                mods_mode;
+
+    /* Modal dropdown / draft controls */
+    int                 open_zc_combo;       /* 0=none, 1=Resolution, 2=Ball Spheres */
+    int                 zc_res_preset;       /* 0=640x480, 1=1200x675, 2=Custom */
+    int                 open_pref_combo;     /* 0=none, 1=Theme, 2=Auto-Update */
+    int                 pref_draft_theme;
+    int                 pref_draft_upd;
+    bool                pref_draft_share_saves;
+    bool                pref_draft_use_ztl;
+
+    /* Scroll offsets for dual rectangular panes & Diagnostic Console */
     float               mods_scroll_y;
     float               patches_scroll_y;
     float               mods_content_h;
     float               patches_content_h;
     float               mods_view_h;
     float               patches_view_h;
+    float               console_scroll_y;
+    float               console_content_h;
+    float               console_view_h;
+    float               modal_scroll_y;
+    int                 copy_log_ticks;
     bool                pointer_down;
 
     /* Modals */
@@ -152,7 +172,14 @@ const ZlThemePalette *zl_ui_palette(int theme);
 /* Platform-agnostic Clay UI construction (must be wrapped in Clay_BeginLayout / Clay_EndLayout). */
 void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointer_x, float pointer_y, bool pointer_down, float wheel_delta);
 
-/* Interactive scroll routing for dual rectangular Mod/Patch panes. */
+/* Desktop native-window modal specification & Clay tree (used by Linux/Win32 separate modal window). */
+bool zl_ui_get_modal_spec(const ZlUiState *st, int *out_kind, char *out_title, size_t title_cap, int *out_w, int *out_h);
+void zl_ui_build_modal_clay_tree(ZlUiState *st, float modal_w, float modal_h, float pointer_x, float pointer_y, bool pointer_down, float wheel_delta);
+
+/* Format all console log lines into out_buf (separated by \n) for Copy button. */
+void zl_ui_format_all_logs(const ZlUiState *st, char *out_buf, size_t cap);
+
+/* Interactive scroll routing for dual rectangular Mod/Patch panes & Diagnostic Console. */
 void zl_ui_handle_scroll(ZlUiState *st, float win_w, float win_h, float pointer_x, float wheel_dy);
 
 /* Keyboard & token-input helpers for shortcuts & Connect to GitHub/GitLab modals. */

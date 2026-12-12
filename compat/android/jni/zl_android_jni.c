@@ -444,6 +444,12 @@ static void dispatch_pending_action_locked(void) {
                      s_ui.game_root, mod_dir, patch_dir, userdata_dir, no_ztl);
             break;
         }
+        case ZL_ACTION_COPY_LOG: {
+            snprintf(s_queued_action, sizeof(s_queued_action), "COPY_TEXT|");
+            size_t base = strlen(s_queued_action);
+            zl_ui_format_all_logs(&s_ui, s_queued_action + base, sizeof(s_queued_action) - base);
+            break;
+        }
         default:
             break;
     }

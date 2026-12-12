@@ -421,6 +421,16 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                     })
                     .setNegativeButton("Cancel", null)
                     .show();
+        } else if (cmd.startsWith("COPY_TEXT|")) {
+            String txt = cmd.substring(10);
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("ZuLauncher Logs", txt));
+                    Toast.makeText(this, "Copied logs to clipboard", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Throwable ignored) {
+            }
         } else if ("EXIT".equals(cmd)) {
             finish();
         }

@@ -18,6 +18,7 @@
 #include "../core/zl_validator.h"
 #include "../core/zl_version.h"
 #include "../core/zl_zc_installer.h"
+#include "zc_brand_icons.h"
 #include "zl_win_http.h"
 #include "zl_win_inproc_patch.h"
 
@@ -40,6 +41,9 @@
 
 typedef struct {
     HWND      hwnd;
+    HWND      modal_hwnd;
+    int       modal_kind;
+    char      modal_title[160];
     ZlUiState ui;
     uint8_t  *clay_mem;
     HDC       measure_dc;
@@ -53,6 +57,9 @@ typedef struct {
     float     mouse_x;
     float     mouse_y;
     bool      mouse_down;
+    float     modal_mouse_x;
+    float     modal_mouse_y;
+    bool      modal_mouse_down;
     float     wheel_dy;
     bool      dirty;
     HANDLE    worker_thread;
@@ -175,16 +182,23 @@ static void ensure_backbuffer(int w, int h) {
     }
 }
 
-static void render_clay_to_dib(int w, int h, bool pointer_pressed_this_frame) {
+static void render_clay_to_dib(int w, int h, bool pointer_pressed_this_frame, bool is_modal) {
     ensure_backbuffer(w, h);
     if (!g_app.mem_dc) return;
 
+    float mx = is_modal ? g_app.modal_mouse_x : (g_app.modal_hwnd ? -1.0f : g_app.mouse_x);
+    float my = is_modal ? g_app.modal_mouse_y : (g_app.modal_hwnd ? -1.0f : g_app.mouse_y);
+
     Clay_SetLayoutDimensions((Clay_Dimensions){ (float)w, (float)h });
-    Clay_SetPointerState((Clay_Vector2){ g_app.mouse_x, g_app.mouse_y }, pointer_pressed_this_frame);
+    Clay_SetPointerState((Clay_Vector2){ mx, my }, pointer_pressed_this_frame);
     Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, 0.016f);
 
     Clay_BeginLayout();
-    zl_ui_build_clay_tree(&g_app.ui, (float)w, (float)h, g_app.mouse_x, g_app.mouse_y, pointer_pressed_this_frame, g_app.wheel_dy);
+    if (is_modal) {
+        zl_ui_build_modal_clay_tree(&g_app.ui, (float)w, (float)h, mx, my, pointer_pressed_this_frame, g_app.wheel_dy);
+    } else {
+        zl_ui_build_clay_tree(&g_app.ui, (float)w, (float)h, mx, my, pointer_pressed_this_frame, g_app.wheel_dy);
+    }
     Clay_RenderCommandArray cmds = Clay_EndLayout(0.016f);
 
     const ZlThemePalette *pal = zl_ui_palette(g_app.ui.cfg.theme);
@@ -282,6 +296,53 @@ static void render_clay_to_dib(int w, int h, bool pointer_pressed_this_frame) {
                     SelectObject(g_app.mem_dc, op);
                     DeleteObject(br);
                     DeleteObject(pn);
+                } else if (tag >= 13 && tag <= 16) {
+                    int cx = (rc.left + rc.right) / 2;
+                    int cy = (rc.top + rc.bottom) / 2;
+                    POINT pts[3] = { { cx - 2, cy - 4 }, { cx + 3, cy }, { cx - 2, cy + 4 } };
+                    COLORREF cc = (tag == 15) ? RGB(255, 255, 255) : (tag == 16) ? RGB(0, 0, 0) : (tag == 14) ? RGB(135, 140, 150) : RGB(138, 140, 148);
+                    HBRUSH br = CreateSolidBrush(cc);
+                    HPEN pn = CreatePen(PS_SOLID, 1, cc);
+                    HBRUSH ob = (HBRUSH)SelectObject(g_app.mem_dc, br);
+                    HPEN op = (HPEN)SelectObject(g_app.mem_dc, pn);
+                    Polygon(g_app.mem_dc, pts, 3);
+                    SelectObject(g_app.mem_dc, ob);
+                    SelectObject(g_app.mem_dc, op);
+                    DeleteObject(br);
+                    DeleteObject(pn);
+                } else if (tag == 3 || tag == 4 || tag == 5) {
+                    int iw = rc.right - rc.left;
+                    int ih = rc.bottom - rc.top;
+                    if (iw > 0 && ih > 0 && iw <= 64 && ih <= 64) {
+                        uint8_t rgba[64 * 64 * 4];
+                        uint32_t bgra[64 * 64];
+                        int sz = (iw < ih) ? iw : ih;
+                        if (tag == 4) zc_brand_render_gitlab_rgba(rgba, sz);
+                        else if (tag == 5) zc_brand_render_github_rgba(rgba, sz, 36, 41, 47);
+                        else zc_brand_render_github_rgba(rgba, sz, 240, 244, 250);
+                        COLORREF bgc = RGB((pal->card_bg >> 24) & 0xFF, (pal->card_bg >> 16) & 0xFF, (pal->card_bg >> 8) & 0xFF);
+                        zc_brand_blend_over_bgra(bgra, rgba, sz, sz, (uint32_t)bgc);
+                        BITMAPINFO bmi;
+                        memset(&bmi, 0, sizeof(bmi));
+                        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                        bmi.bmiHeader.biWidth = sz;
+                        bmi.bmiHeader.biHeight = -sz;
+                        bmi.bmiHeader.biPlanes = 1;
+                        bmi.bmiHeader.biBitCount = 32;
+                        bmi.bmiHeader.biCompression = BI_RGB;
+                        SetDIBitsToDevice(g_app.mem_dc, rc.left + (iw - sz) / 2, rc.top + (ih - sz) / 2,
+                                          (DWORD)sz, (DWORD)sz, 0, 0, 0, (UINT)sz, bgra, &bmi, DIB_RGB_COLORS);
+                    }
+                } else if (tag == 6) {
+                    int iw = rc.right - rc.left;
+                    int ih = rc.bottom - rc.top;
+                    if (iw > 0 && ih > 0) {
+                        HICON hIco = (HICON)LoadImageA(GetModuleHandleA(NULL), MAKEINTRESOURCEA(101), IMAGE_ICON, iw, ih, 0);
+                        if (hIco) {
+                            DrawIconEx(g_app.mem_dc, rc.left, rc.top, hIco, iw, ih, 0, NULL, DI_NORMAL);
+                            DestroyIcon(hIco);
+                        }
+                    }
                 } else if (tag == 1 || tag == 8 || tag == 9 || tag == 11 || tag == 12) {
                     COLORREF cc = (tag == 11) ? RGB(90, 205, 255) : (tag == 12) ? RGB(0, 102, 204)
                                 : (tag == 8) ? RGB(110, 120, 136) : (tag == 9) ? RGB(150, 158, 170)
@@ -563,6 +624,147 @@ static void start_worker(ZlWorkKind kind, const char *title) {
     g_app.worker_thread = CreateThread(NULL, 0, worker_proc, (LPVOID)(uintptr_t)kind, 0, NULL);
 }
 
+static void sync_modal_window_win32(HWND main_hwnd);
+static void process_pending_ui_action(HWND hwnd);
+
+static LRESULT CALLBACK ModalWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CREATE:
+            update_titlebar_theme(hwnd, g_app.ui.cfg.theme == 0);
+            return 0;
+        case WM_CLOSE:
+            if (!g_app.ui.busy) g_app.ui.modal = ZL_MODAL_NONE;
+            sync_modal_window_win32(g_app.hwnd);
+            return 0;
+        case WM_MOUSEMOVE:
+            g_app.modal_mouse_x = (float)GET_X_LPARAM(lParam);
+            g_app.modal_mouse_y = (float)GET_Y_LPARAM(lParam);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_LBUTTONDOWN:
+            g_app.modal_mouse_x = (float)GET_X_LPARAM(lParam);
+            g_app.modal_mouse_y = (float)GET_Y_LPARAM(lParam);
+            g_app.modal_mouse_down = true;
+            {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                render_clay_to_dib(rc.right - rc.left, rc.bottom - rc.top, true, true);
+                process_pending_ui_action(hwnd);
+                sync_modal_window_win32(g_app.hwnd);
+            }
+            if (g_app.modal_hwnd) InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
+            return 0;
+        case WM_LBUTTONUP:
+            g_app.modal_mouse_down = false;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_CHAR:
+            if (wParam >= 32 && wParam < 127) {
+                char buf[2] = { (char)wParam, '\0' };
+                zl_ui_on_text_input(&g_app.ui, buf);
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        case WM_KEYDOWN: {
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            int kc = 0;
+            if (wParam == VK_BACK) kc = 8;
+            else if (wParam == VK_RETURN) kc = 13;
+            else if (wParam == VK_ESCAPE) kc = 27;
+            else if (wParam >= 'A' && wParam <= 'Z') kc = (int)wParam;
+            if (kc) {
+                zl_ui_on_key(&g_app.ui, kc, ctrl);
+                process_pending_ui_action(hwnd);
+                sync_modal_window_win32(g_app.hwnd);
+                if (g_app.modal_hwnd) InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            int w = rc.right - rc.left;
+            int h = rc.bottom - rc.top;
+            render_clay_to_dib(w, h, false, true);
+            if (g_app.mem_dc) BitBlt(hdc, 0, 0, w, h, g_app.mem_dc, 0, 0, SRCCOPY);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        default:
+            break;
+    }
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+static void sync_modal_window_win32(HWND main_hwnd) {
+    int kind = 0, sw = 520, sh = 280;
+    char ttl[160] = { 0 };
+    bool want = zl_ui_get_modal_spec(&g_app.ui, &kind, ttl, sizeof(ttl), &sw, &sh);
+    if (!want) {
+        if (g_app.modal_hwnd) {
+            HWND mh = g_app.modal_hwnd;
+            g_app.modal_hwnd = NULL;
+            g_app.modal_kind = 0;
+            g_app.modal_title[0] = '\0';
+            EnableWindow(main_hwnd, TRUE);
+            DestroyWindow(mh);
+            SetForegroundWindow(main_hwnd);
+            InvalidateRect(main_hwnd, NULL, FALSE);
+        }
+        return;
+    }
+    if (g_app.modal_hwnd && kind == g_app.modal_kind && strcmp(ttl, g_app.modal_title) == 0) {
+        update_titlebar_theme(g_app.modal_hwnd, g_app.ui.cfg.theme == 0);
+        return;
+    }
+    if (g_app.modal_hwnd) {
+        HWND old_mh = g_app.modal_hwnd;
+        g_app.modal_hwnd = NULL;
+        DestroyWindow(old_mh);
+    }
+    RECT wr = { 0, 0, sw, sh };
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRect(&wr, style, FALSE);
+    int fw = wr.right - wr.left;
+    int fh = wr.bottom - wr.top;
+    RECT pr;
+    GetWindowRect(main_hwnd, &pr);
+    int mx = pr.left + ((pr.right - pr.left) - fw) / 2;
+    int my = pr.top + ((pr.bottom - pr.top) - fh) / 2;
+    if (mx < 0) mx = 0;
+    if (my < 0) my = 0;
+
+    static bool s_reg = false;
+    if (!s_reg) {
+        WNDCLASSA mc;
+        memset(&mc, 0, sizeof(mc));
+        mc.lpfnWndProc = ModalWndProc;
+        mc.hInstance = GetModuleHandleA(NULL);
+        mc.hIcon = LoadIconA(mc.hInstance, MAKEINTRESOURCEA(101));
+        mc.lpszClassName = "ZuLauncherModalWnd";
+        mc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+        RegisterClassA(&mc);
+        s_reg = true;
+    }
+    g_app.modal_kind = kind;
+    snprintf(g_app.modal_title, sizeof(g_app.modal_title), "%s", ttl);
+    g_app.modal_mouse_x = -1.0f;
+    g_app.modal_mouse_y = -1.0f;
+    g_app.modal_mouse_down = false;
+    EnableWindow(main_hwnd, FALSE);
+    g_app.modal_hwnd = CreateWindowExA(WS_EX_DLGMODALFRAME, "ZuLauncherModalWnd", ttl,
+                                       style, mx, my, fw, fh, main_hwnd, NULL,
+                                       GetModuleHandleA(NULL), NULL);
+    if (g_app.modal_hwnd) {
+        ShowWindow(g_app.modal_hwnd, SW_SHOW);
+        UpdateWindow(g_app.modal_hwnd);
+    } else {
+        EnableWindow(main_hwnd, TRUE);
+    }
+}
+
 static void process_pending_ui_action(HWND hwnd) {
     ZlPlatformAction act = g_app.ui.pending_action;
     g_app.ui.pending_action = ZL_ACTION_NONE;
@@ -603,7 +805,14 @@ static void process_pending_ui_action(HWND hwnd) {
             start_worker(WORK_LAUNCH_GAME, "Running Zuma Deluxe...");
             break;
         case ZL_ACTION_TOGGLE_THEME:
-            update_titlebar_theme(hwnd, g_app.ui.cfg.theme == 0);
+            if (g_app.hwnd) {
+                update_titlebar_theme(g_app.hwnd, g_app.ui.cfg.theme == 0);
+                InvalidateRect(g_app.hwnd, NULL, FALSE);
+            }
+            if (g_app.modal_hwnd) {
+                update_titlebar_theme(g_app.modal_hwnd, g_app.ui.cfg.theme == 0);
+                InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
+            }
             break;
         case ZL_ACTION_VERIFY_REPO_AUTH:
             start_async_task(ASYNC_VERIFY_AUTH, g_app.ui.pending_prov);
@@ -659,6 +868,25 @@ static void process_pending_ui_action(HWND hwnd) {
                 ShellExecuteExA(&sei);
             }
             break;
+        case ZL_ACTION_COPY_LOG: {
+            char *buf = (char *)malloc(65536);
+            if (buf) {
+                zl_ui_format_all_logs(&g_app.ui, buf, 65536);
+                size_t len = strlen(buf) + 1;
+                if (OpenClipboard(hwnd)) {
+                    EmptyClipboard();
+                    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, len);
+                    if (hMem) {
+                        char *dst = (char *)GlobalLock(hMem);
+                        if (dst) { memcpy(dst, buf, len); GlobalUnlock(hMem); }
+                        SetClipboardData(CF_TEXT, hMem);
+                    }
+                    CloseClipboard();
+                }
+                free(buf);
+            }
+            break;
+        }
         case ZL_ACTION_OPEN_URL:
             if (g_app.ui.pending_url[0]) {
                 ShellExecuteA(hwnd, "open", g_app.ui.pending_url, NULL, NULL, SW_SHOWNORMAL);
@@ -671,11 +899,19 @@ static void process_pending_ui_action(HWND hwnd) {
             break;
     }
     g_app.dirty = true;
-    InvalidateRect(hwnd, NULL, FALSE);
+    sync_modal_window_win32(g_app.hwnd ? g_app.hwnd : hwnd);
+    InvalidateRect(g_app.hwnd ? g_app.hwnd : hwnd, NULL, FALSE);
+    if (g_app.modal_hwnd) InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
 }
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+        case WM_GETMINMAXINFO: {
+            MINMAXINFO *mm = (MINMAXINFO *)lParam;
+            mm->ptMinTrackSize.x = 640;
+            mm->ptMinTrackSize.y = 628;
+            return 0;
+        }
         case WM_CREATE: {
             g_app.hwnd = hwnd;
             DragAcceptFiles(hwnd, TRUE);
@@ -730,11 +966,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             {
                 RECT rc;
                 GetClientRect(hwnd, &rc);
-                render_clay_to_dib(rc.right - rc.left, rc.bottom - rc.top, true);
+                render_clay_to_dib(rc.right - rc.left, rc.bottom - rc.top, true, false);
                 process_pending_ui_action(hwnd);
             }
             g_app.dirty = true;
+            sync_modal_window_win32(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
+            if (g_app.modal_hwnd) InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
             return 0;
         case WM_LBUTTONUP:
             g_app.mouse_down = false;
@@ -783,6 +1021,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 free(s);
                 g_app.dirty = true;
                 InvalidateRect(hwnd, NULL, FALSE);
+                if (g_app.modal_hwnd) InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
             }
             return 0;
         }
@@ -812,6 +1051,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 free(res);
                 g_app.dirty = true;
                 InvalidateRect(hwnd, NULL, FALSE);
+                if (g_app.modal_hwnd) InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
             }
             return 0;
         }
@@ -842,7 +1082,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 zl_ui_push_log(&g_app.ui, ok ? "[DONE] ZuPather ready in extras/tools/ZuPather/." : "[FAIL] ZuPather download failed.");
             }
             g_app.dirty = true;
+            sync_modal_window_win32(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
+            if (g_app.modal_hwnd) InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
             return 0;
         }
         case WM_PAINT: {
@@ -852,7 +1094,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             GetClientRect(hwnd, &rc);
             int w = rc.right - rc.left;
             int h = rc.bottom - rc.top;
-            render_clay_to_dib(w, h, false);
+            render_clay_to_dib(w, h, false, false);
             if (g_app.mem_dc) {
                 BitBlt(hdc, 0, 0, w, h, g_app.mem_dc, 0, 0, SRCCOPY);
             }
@@ -971,8 +1213,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     zl_ui_init(&g_app.ui, cli_dir[0] ? cli_dir : self_dir);
 
     if (cli_shot[0]) {
-        render_clay_to_dib(840, 600, false);
-        save_dib_to_bmp(cli_shot, 840, 600, g_app.mem_bits);
+        render_clay_to_dib(780, 756, false, false);
+        save_dib_to_bmp(cli_shot, 780, 756, g_app.mem_bits);
         return 0;
     }
 
@@ -988,7 +1230,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     HWND hwnd = CreateWindowExA(
         0, "ZuLauncherWnd", "ZuLauncher " ZL_VERSION_STR,
         WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 860, 630,
+        CW_USEDEFAULT, CW_USEDEFAULT, 780, 756,
         NULL, NULL, hInst, NULL
     );
     ShowWindow(hwnd, nCmdShow);

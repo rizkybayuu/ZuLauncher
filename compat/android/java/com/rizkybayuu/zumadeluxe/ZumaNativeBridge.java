@@ -13,6 +13,7 @@ public final class ZumaNativeBridge {
 
     public static native void nativeSetAotCacheDir(String cacheDir);
     public static native void nativeSetOverlayLayers(String modDir, String patchDir, String userdataDir);
+    public static native void nativeSetSuppressZumaTestLog(boolean suppress);
     public static native boolean nativeEnsureAotBundleSilent(String exePath, String abi, String cacheDir);
     public static native int nativeInit(String gameDir, String nativeLibDir,
                                         int editionLite, int fullGameMode);

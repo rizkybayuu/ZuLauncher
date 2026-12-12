@@ -19,6 +19,7 @@ typedef struct {
 } ZcPcDirReport;
 
 void zc_vfs_set_overlay_layers(const char *mod_dir, const char *patch_dir, const char *userdata_dir);
+void zc_vfs_set_suppress_zumatest_log(int suppress);
 int zc_vfs_resolve_write_path(const char *root_dir, const char *rel_path, char *out_abs, size_t out_cap);
 int zc_vfs_resolve_file(const char *root_dir, const char *rel_path, char *out_abs, size_t out_cap);
 int zc_vfs_resolve_dir(const char *root_dir, const char *rel_dir, char *out_abs, size_t out_cap);

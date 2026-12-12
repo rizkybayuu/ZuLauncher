@@ -11,7 +11,9 @@
 #include "zl_fs.h"
 #include "zl_migrator.h"
 #include "zl_mod_installer.h"
+#include "zl_repo_auth.h"
 #include "zl_ui_state.h"
+#include "zl_updater.h"
 #include "zl_validator.h"
 #include "zl_version.h"
 #include "zl_zc_installer.h"
@@ -20,6 +22,7 @@
 #include <SDL2/SDL.h>
 #include <GLES2/gl2.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
 #include <png.h>
@@ -38,7 +41,11 @@ typedef enum {
     WORK_NONE = 0,
     WORK_SETUP_SEPARATE,
     WORK_INSTALL_ZC,
-    WORK_LAUNCH_GAME
+    WORK_LAUNCH_GAME,
+    WORK_UPD_LAUNCHER,
+    WORK_UPD_ZC,
+    WORK_UPD_ALL,
+    WORK_DL_ZUPATHER
 } ZlLinuxWorkKind;
 
 static ZlUiState       g_ui;
@@ -46,8 +53,10 @@ static pthread_mutex_t g_ui_mtx = PTHREAD_MUTEX_INITIALIZER;
 static SDL_Window     *g_win = NULL;
 static SDL_GLContext   g_gl_ctx = NULL;
 static char            g_self_dir[ZL_PATH_MAX] = {0};
+static char          **g_orig_argv = NULL;
 static volatile int    g_worker_active = 0;
 static volatile int    g_dirty = 1;
+static volatile int    g_should_exit = 0;
 
 static void get_self_exe_dir(char *out, size_t cap) {
     char exe[ZL_PATH_MAX];
@@ -159,41 +168,222 @@ static void patcher_log_bridge(const char *msg) {
     linux_log_cb(msg, NULL);
 }
 
-static bool linux_http_get(const char *url, char **out_body, size_t *out_len, void *ctx) {
-    (void)ctx;
-    if (!url || !out_body || !out_len) return false;
-    *out_body = NULL;
-    *out_len = 0;
+/* ---- Dynamic libcurl HTTP Transport (matches ZuCompleluxe/compat/linux/zc_linux_updater.c) ---- */
+#define ZL_CURL_GLOBAL_DEFAULT    3L
+#define ZL_CURLOPT_WRITEDATA      10001
+#define ZL_CURLOPT_URL            10002
+#define ZL_CURLOPT_USERAGENT      10018
+#define ZL_CURLOPT_HTTPHEADER     10023
+#define ZL_CURLOPT_TIMEOUT        13
+#define ZL_CURLOPT_NOPROGRESS     43
+#define ZL_CURLOPT_FOLLOWLOCATION 52
+#define ZL_CURLOPT_MAXREDIRS      68
+#define ZL_CURLOPT_CONNECTTIMEOUT 78
+#define ZL_CURLOPT_WRITEFUNCTION  20011
+#define ZL_CURLINFO_RESPONSE_CODE 0x200002
 
-    int pfd[2];
-    if (pipe(pfd) != 0) return false;
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(pfd[0]);
-        close(pfd[1]);
-        return false;
+typedef void ZL_CURL;
+struct zl_curl_slist { char *data; struct zl_curl_slist *next; };
+
+static struct {
+    bool inited;
+    bool ok;
+    void *dl;
+    int  (*global_init)(long);
+    ZL_CURL *(*easy_init)(void);
+    int  (*easy_setopt)(ZL_CURL *, int, ...);
+    int  (*easy_perform)(ZL_CURL *);
+    int  (*easy_getinfo)(ZL_CURL *, int, ...);
+    void (*easy_cleanup)(ZL_CURL *);
+    struct zl_curl_slist *(*slist_append)(struct zl_curl_slist *, const char *);
+    void (*slist_free_all)(struct zl_curl_slist *);
+} s_curl;
+
+static pthread_mutex_t s_curl_init_mtx = PTHREAD_MUTEX_INITIALIZER;
+
+static bool ensure_libcurl(void) {
+    pthread_mutex_lock(&s_curl_init_mtx);
+    if (!s_curl.inited) {
+        s_curl.inited = true;
+        const char *cands[] = { "libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so" };
+        for (size_t i = 0; i < 3; ++i) {
+            void *h = dlopen(cands[i], RTLD_LAZY | RTLD_LOCAL);
+            if (!h) continue;
+            s_curl.global_init    = dlsym(h, "curl_global_init");
+            s_curl.easy_init      = dlsym(h, "curl_easy_init");
+            s_curl.easy_setopt    = dlsym(h, "curl_easy_setopt");
+            s_curl.easy_perform   = dlsym(h, "curl_easy_perform");
+            s_curl.easy_getinfo   = dlsym(h, "curl_easy_getinfo");
+            s_curl.easy_cleanup   = dlsym(h, "curl_easy_cleanup");
+            s_curl.slist_append   = dlsym(h, "curl_slist_append");
+            s_curl.slist_free_all = dlsym(h, "curl_slist_free_all");
+            if (s_curl.global_init && s_curl.easy_init && s_curl.easy_setopt &&
+                s_curl.easy_perform && s_curl.easy_getinfo && s_curl.easy_cleanup &&
+                s_curl.slist_append && s_curl.slist_free_all) {
+                s_curl.dl = h;
+                s_curl.global_init(ZL_CURL_GLOBAL_DEFAULT);
+                s_curl.ok = true;
+                break;
+            }
+            dlclose(h);
+        }
     }
-    if (pid == 0) {
+    bool avail = s_curl.ok;
+    pthread_mutex_unlock(&s_curl_init_mtx);
+    return avail;
+}
+
+typedef struct {
+    char  *buf;
+    size_t len;
+    size_t cap;
+} ZlMemBuf;
+
+static size_t curl_mem_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+    size_t n = size * nmemb;
+    ZlMemBuf *m = (ZlMemBuf *)userdata;
+    if (!m || n == 0) return n;
+    if (m->len + n + 1 > m->cap) {
+        size_t ncap = m->cap ? m->cap * 2 : 32768;
+        while (ncap < m->len + n + 1) ncap *= 2;
+        if (ncap > 16u * 1024u * 1024u) return 0;
+        char *nb = (char *)realloc(m->buf, ncap);
+        if (!nb) return 0;
+        m->buf = nb;
+        m->cap = ncap;
+    }
+    memcpy(m->buf + m->len, ptr, n);
+    m->len += n;
+    m->buf[m->len] = '\0';
+    return n;
+}
+
+static size_t curl_file_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+    return fwrite(ptr, size, nmemb, (FILE *)userdata);
+}
+
+static bool linux_curl_exec(
+    const char *url,
+    const char *auth_hdr,
+    const char *accept_hdr,
+    long *out_http_code,
+    char **out_body,
+    size_t *out_len,
+    const char *dst_path
+) {
+    if (out_http_code) *out_http_code = 0;
+    if (out_body) *out_body = NULL;
+    if (out_len) *out_len = 0;
+    if (!url || !url[0]) return false;
+
+    if (ensure_libcurl()) {
+        ZL_CURL *c = s_curl.easy_init();
+        if (!c) return false;
+        struct zl_curl_slist *hdrs = NULL;
+        if (accept_hdr && accept_hdr[0]) {
+            hdrs = s_curl.slist_append(hdrs, accept_hdr);
+        }
+        if (auth_hdr && auth_hdr[0]) {
+            hdrs = s_curl.slist_append(hdrs, auth_hdr);
+        }
+
+        ZlMemBuf mb = { 0 };
+        FILE *fp = NULL;
+        if (dst_path) {
+            fp = fopen(dst_path, "wb");
+            if (!fp) {
+                if (hdrs) s_curl.slist_free_all(hdrs);
+                s_curl.easy_cleanup(c);
+                return false;
+            }
+            s_curl.easy_setopt(c, ZL_CURLOPT_WRITEFUNCTION, curl_file_cb);
+            s_curl.easy_setopt(c, ZL_CURLOPT_WRITEDATA, fp);
+            s_curl.easy_setopt(c, ZL_CURLOPT_TIMEOUT, 180L);
+        } else {
+            mb.cap = 16384;
+            mb.buf = (char *)calloc(1, mb.cap);
+            s_curl.easy_setopt(c, ZL_CURLOPT_WRITEFUNCTION, curl_mem_cb);
+            s_curl.easy_setopt(c, ZL_CURLOPT_WRITEDATA, &mb);
+            s_curl.easy_setopt(c, ZL_CURLOPT_TIMEOUT, 25L);
+        }
+
+        s_curl.easy_setopt(c, ZL_CURLOPT_URL, url);
+        s_curl.easy_setopt(c, ZL_CURLOPT_USERAGENT, ZL_APP_NAME "/" ZL_VERSION_NUM);
+        s_curl.easy_setopt(c, ZL_CURLOPT_CONNECTTIMEOUT, 15L);
+        s_curl.easy_setopt(c, ZL_CURLOPT_FOLLOWLOCATION, 1L);
+        s_curl.easy_setopt(c, ZL_CURLOPT_MAXREDIRS, 8L);
+        s_curl.easy_setopt(c, ZL_CURLOPT_NOPROGRESS, 1L);
+        if (hdrs) s_curl.easy_setopt(c, ZL_CURLOPT_HTTPHEADER, hdrs);
+
+        int rc = s_curl.easy_perform(c);
+        long code = 0;
+        s_curl.easy_getinfo(c, ZL_CURLINFO_RESPONSE_CODE, &code);
+        if (out_http_code) *out_http_code = code;
+
+        if (hdrs) s_curl.slist_free_all(hdrs);
+        s_curl.easy_cleanup(c);
+
+        if (fp) {
+            fclose(fp);
+            if (rc != 0 || code < 200 || code >= 300 || !zl_file_exists(dst_path)) {
+                zl_remove_file(dst_path);
+                return false;
+            }
+            return true;
+        }
+        if (rc != 0) {
+            free(mb.buf);
+            return false;
+        }
+        *out_body = mb.buf;
+        *out_len = mb.len;
+        return true;
+    }
+
+    /* CLI curl fallback via stdin -K - (never exposes auth headers in /proc/cmdline) */
+    if (dst_path) {
+        int pfd[2];
+        if (pipe(pfd) != 0) return false;
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(pfd[1]);
+            dup2(pfd[0], STDIN_FILENO);
+            close(pfd[0]);
+            const char *av[] = { "curl", "-4", "--http1.1", "-fsSL", "-K", "-", "-o", dst_path, url, NULL };
+            execvp("curl", (char *const *)av);
+            _exit(127);
+        }
         close(pfd[0]);
-        dup2(pfd[1], STDOUT_FILENO);
+        if (accept_hdr && accept_hdr[0]) { dprintf(pfd[1], "header = \"%s\"\n", accept_hdr); }
+        if (auth_hdr && auth_hdr[0])     { dprintf(pfd[1], "header = \"%s\"\n", auth_hdr); }
+        dprintf(pfd[1], "user-agent = \"" ZL_APP_NAME "/" ZL_VERSION_NUM "\"\n");
         close(pfd[1]);
-        const char *av[] = {
-            "curl", "-4", "--http1.1", "-fsSL", "--max-time", "25",
-            "-A", "ZuLauncher/0.1",
-            "-H", "Accept: application/vnd.github+json",
-            url, NULL
-        };
+        int st = 1;
+        waitpid(pid, &st, 0);
+        if (out_http_code) *out_http_code = (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 200 : 0;
+        return WIFEXITED(st) && WEXITSTATUS(st) == 0 && zl_file_exists(dst_path);
+    }
+
+    int pfd_in[2], pfd_out[2];
+    if (pipe(pfd_in) != 0 || pipe(pfd_out) != 0) return false;
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pfd_in[1]); close(pfd_out[0]);
+        dup2(pfd_in[0], STDIN_FILENO);
+        dup2(pfd_out[1], STDOUT_FILENO);
+        close(pfd_in[0]); close(pfd_out[1]);
+        const char *av[] = { "curl", "-4", "--http1.1", "-sSL", "-w", "\n__ZL_HTTP:%{http_code}__", "-K", "-", url, NULL };
         execvp("curl", (char *const *)av);
         _exit(127);
     }
-    close(pfd[1]);
+    close(pfd_in[0]); close(pfd_out[1]);
+    if (accept_hdr && accept_hdr[0]) { dprintf(pfd_in[1], "header = \"%s\"\n", accept_hdr); }
+    if (auth_hdr && auth_hdr[0])     { dprintf(pfd_in[1], "header = \"%s\"\n", auth_hdr); }
+    dprintf(pfd_in[1], "user-agent = \"" ZL_APP_NAME "/" ZL_VERSION_NUM "\"\n");
+    close(pfd_in[1]);
+
     size_t cap = 65536, used = 0;
     char *buf = (char *)malloc(cap);
-    if (!buf) {
-        close(pfd[0]);
-        waitpid(pid, NULL, 0);
-        return false;
-    }
     for (;;) {
         if (used + 4096 >= cap) {
             if (cap >= 8u * 1024u * 1024u) break;
@@ -202,15 +392,22 @@ static bool linux_http_get(const char *url, char **out_body, size_t *out_len, vo
             if (!nb) break;
             buf = nb;
         }
-        ssize_t r = read(pfd[0], buf + used, cap - 1 - used);
+        ssize_t r = read(pfd_out[0], buf + used, cap - 1 - used);
         if (r <= 0) break;
         used += (size_t)r;
     }
-    close(pfd[0]);
-    int status = 1;
-    waitpid(pid, &status, 0);
+    close(pfd_out[0]);
+    int st = 1;
+    waitpid(pid, &st, 0);
+    if (!buf) return false;
     buf[used] = '\0';
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || used == 0) {
+    char *marker = strstr(buf, "\n__ZL_HTTP:");
+    if (marker) {
+        if (out_http_code) *out_http_code = atol(marker + 11);
+        *marker = '\0';
+        used = (size_t)(marker - buf);
+    }
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
         free(buf);
         return false;
     }
@@ -219,24 +416,44 @@ static bool linux_http_get(const char *url, char **out_body, size_t *out_len, vo
     return true;
 }
 
+static bool linux_req_mem(const char *url, const char *auth_hdr, const char *accept_hdr, long *out_http_code, char **out_body, size_t *out_len, void *ctx) {
+    (void)ctx;
+    return linux_curl_exec(url, auth_hdr, accept_hdr, out_http_code, out_body, out_len, NULL);
+}
+
+static bool linux_dl_file(const char *url, const char *auth_hdr, const char *accept_hdr, const char *dst_path, long *out_http_code, void *ctx) {
+    (void)ctx;
+    return linux_curl_exec(url, auth_hdr, accept_hdr, out_http_code, NULL, NULL, dst_path);
+}
+
+static const ZlHttpTransport s_linux_http = {
+    .request_mem = linux_req_mem,
+    .download_file = linux_dl_file,
+    .ctx = NULL
+};
+
+static bool linux_http_get(const char *url, char **out_body, size_t *out_len, void *ctx) {
+    (void)ctx;
+    long code = 0;
+    bool ok = linux_curl_exec(url, NULL, "Accept: application/vnd.github+json", &code, out_body, out_len, NULL);
+    return ok && code >= 200 && code < 300;
+}
+
 static bool linux_http_download(const char *url, const char *dst_path, void *ctx) {
     (void)ctx;
-    if (!url || !dst_path) return false;
+    long code = 0;
+    bool ok = linux_curl_exec(url, NULL, NULL, &code, NULL, NULL, dst_path);
+    return ok && code >= 200 && code < 300;
+}
+
+static void open_url_linux(const char *url) {
+    if (!url || !url[0]) return;
     pid_t pid = fork();
-    if (pid < 0) return false;
     if (pid == 0) {
-        const char *av[] = {
-            "curl", "-4", "--http1.1", "-fsSL",
-            "--retry", "3", "--retry-delay", "2",
-            "--speed-limit", "1024", "--speed-time", "30",
-            "-A", "ZuLauncher/0.1", "-o", dst_path, url, NULL
-        };
-        execvp("curl", (char *const *)av);
+        const char *av[] = { "xdg-open", url, NULL };
+        execvp("xdg-open", (char *const *)av);
         _exit(127);
     }
-    int status = 1;
-    waitpid(pid, &status, 0);
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0 && zl_file_exists(dst_path);
 }
 
 static bool linux_run_zc_patcher(const char *pkg_or_exe_path, const char *assets_dir, const char *stage_dir,
@@ -249,7 +466,7 @@ static bool linux_run_zc_patcher(const char *pkg_or_exe_path, const char *assets
     p.target_dir = stage_dir;
     p.assets_root_dir = assets_dir;
     p.is_lite = opts->is_lite;
-    p.full_game_mode = opts->full_game && !opts->is_lite;
+    p.full_game_mode = opts->full_game;
     p.official_spheres = opts->official_spheres;
     p.width = (opts->target_w > 0) ? opts->target_w : 1200;
     p.height = (opts->target_h > 0) ? opts->target_h : 675;
@@ -285,12 +502,85 @@ typedef struct {
     char selected_mod[128];
     char selected_patch[128];
     bool share_userdata;
+    bool use_zumatest_log;
+    bool suppress_zumatest_log;
     ZlZcInstallOpts zc_opts;
+    ZlRepoAuth auth_copy;
+    ZlUpdateCheckResult upd_copy;
+    ZlZuPatherInfo zp_copy;
 } WorkerArgs;
+
+typedef struct {
+    int  kind; /* 1=verify auth, 2=check updates, 3=check zupather */
+    int  prov;
+    char game_root[ZL_PATH_MAX];
+    char token_input[512];
+    ZlRepoAuth auth_copy;
+} LinuxAsyncArgs;
+
+static void *async_task_main(void *arg) {
+    LinuxAsyncArgs *aa = (LinuxAsyncArgs *)arg;
+    if (aa->kind == 1) {
+        char st[160] = { 0 }, dt[256] = { 0 };
+        bool ok = zl_repo_auth_verify(&aa->auth_copy, aa->prov,
+                                      aa->token_input[0] ? aa->token_input : NULL,
+                                      &s_linux_http, st, sizeof(st), dt, sizeof(dt));
+        pthread_mutex_lock(&g_ui_mtx);
+        int p = (aa->prov == ZL_PROV_GITLAB) ? 1 : 0;
+        g_ui.repo_busy[p] = false;
+        if (ok) {
+            g_ui.auth = aa->auth_copy;
+            g_ui.repo_token_input[0] = '\0';
+            zl_ui_push_log(&g_ui, p == 1 ? "[AUTH] GitLab session verified." : "[AUTH] GitHub session verified.");
+        }
+        if (st[0]) snprintf(g_ui.repo_status[p], sizeof(g_ui.repo_status[p]), "%s", st);
+        if (dt[0]) snprintf(g_ui.repo_detail[p], sizeof(g_ui.repo_detail[p]), "%s", dt);
+        g_dirty = 1;
+        pthread_mutex_unlock(&g_ui_mtx);
+    } else if (aa->kind == 2) {
+        ZlUpdateCheckResult res;
+        zl_check_all_updates(aa->game_root, &aa->auth_copy, &s_linux_http, &res);
+        pthread_mutex_lock(&g_ui_mtx);
+        g_ui.updates = res;
+        g_ui.updates.checking = false;
+        if (g_ui.updates.launcher.update_available || g_ui.updates.compleluxe.update_available) {
+            zl_ui_push_log(&g_ui, "[UPDATE] Update available! Open Help -> Check for Updates...");
+        }
+        g_dirty = 1;
+        pthread_mutex_unlock(&g_ui_mtx);
+    } else if (aa->kind == 3) {
+        ZlZuPatherInfo zp;
+        zl_check_zupather(aa->game_root, &aa->auth_copy, &s_linux_http, &zp);
+        pthread_mutex_lock(&g_ui_mtx);
+        g_ui.zupather = zp;
+        g_ui.zupather.checking = false;
+        g_dirty = 1;
+        pthread_mutex_unlock(&g_ui_mtx);
+    }
+    free(aa);
+    return NULL;
+}
+
+static void spawn_linux_async(int kind, int prov) {
+    LinuxAsyncArgs *aa = (LinuxAsyncArgs *)calloc(1, sizeof(LinuxAsyncArgs));
+    if (!aa) return;
+    aa->kind = kind;
+    aa->prov = prov;
+    snprintf(aa->game_root, sizeof(aa->game_root), "%s", g_ui.game_root);
+    snprintf(aa->token_input, sizeof(aa->token_input), "%s", g_ui.repo_token_input);
+    aa->auth_copy = g_ui.auth;
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&tid, &attr, async_task_main, aa) != 0) free(aa);
+    pthread_attr_destroy(&attr);
+}
 
 static void *worker_thread_main(void *arg) {
     WorkerArgs *wa = (WorkerArgs *)arg;
     bool ok = false;
+    bool exit_relaunch = false;
 
     if (wa->kind == WORK_SETUP_SEPARATE) {
         ok = zl_migrate_root_to_extras(wa->game_root, "ZuCompleluxe", "Zuma Compleluxe", linux_log_cb, NULL);
@@ -300,6 +590,8 @@ static void *worker_thread_main(void *arg) {
         hooks.http_get = linux_http_get;
         hooks.http_download = linux_http_download;
         hooks.run_patcher = linux_run_zc_patcher;
+        hooks.http = &s_linux_http;
+        hooks.auth = &wa->auth_copy;
         ok = zl_install_zucompleluxe(wa->game_root, &wa->zc_opts, &hooks, linux_log_cb, NULL);
     } else if (wa->kind == WORK_LAUNCH_GAME) {
         char runner_bin[ZL_PATH_MAX];
@@ -333,13 +625,19 @@ static void *worker_thread_main(void *arg) {
             linux_log_cb("[LAUNCH] Starting zulauncher-runner with isolated extras/ overlay...", NULL);
             pid_t pid = fork();
             if (pid == 0) {
-                const char *av[16];
+                if (wa->suppress_zumatest_log) {
+                    setenv("ZL_NO_ZUMATEST_LOG", "1", 1);
+                } else {
+                    unsetenv("ZL_NO_ZUMATEST_LOG");
+                }
+                const char *av[18];
                 int ai = 0;
                 av[ai++] = runner_bin;
                 if (mod_dir[0])   { av[ai++] = "--mod-dir";      av[ai++] = mod_dir; }
                 if (patch_dir[0]) { av[ai++] = "--patch-dir";    av[ai++] = patch_dir; }
                 av[ai++] = "--userdata-dir"; av[ai++] = userdata_dir;
                 av[ai++] = "--aot-dir";      av[ai++] = aot_dir;
+                if (wa->suppress_zumatest_log) av[ai++] = "--no-zumatest-log";
                 av[ai++] = wa->game_root;
                 av[ai] = NULL;
                 execv(runner_bin, (char *const *)av);
@@ -350,6 +648,39 @@ static void *worker_thread_main(void *arg) {
                 ok = true;
             }
         }
+    } else if (wa->kind == WORK_UPD_LAUNCHER) {
+        const char *appimg = getenv("APPIMAGE");
+        if (!appimg || !appimg[0]) {
+            linux_log_cb("[ERROR] Self-update requires running ZuLauncher.AppImage.", NULL);
+        } else {
+            ok = zl_apply_launcher_self_update(&wa->upd_copy.launcher, &wa->auth_copy, &s_linux_http, appimg,
+                                               linux_log_cb, NULL, &exit_relaunch);
+        }
+    } else if (wa->kind == WORK_UPD_ZC) {
+        ZlZcPlatformHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.http_get = linux_http_get;
+        hooks.http_download = linux_http_download;
+        hooks.run_patcher = linux_run_zc_patcher;
+        hooks.http = &s_linux_http;
+        hooks.auth = &wa->auth_copy;
+        ok = zl_apply_zucompleluxe_update(wa->game_root, &wa->upd_copy, &wa->auth_copy, &hooks, linux_log_cb, NULL);
+    } else if (wa->kind == WORK_UPD_ALL) {
+        ZlZcPlatformHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.http_get = linux_http_get;
+        hooks.http_download = linux_http_download;
+        hooks.run_patcher = linux_run_zc_patcher;
+        hooks.http = &s_linux_http;
+        hooks.auth = &wa->auth_copy;
+        bool zc_ok = zl_apply_zucompleluxe_update(wa->game_root, &wa->upd_copy, &wa->auth_copy, &hooks, linux_log_cb, NULL);
+        const char *appimg = getenv("APPIMAGE");
+        bool zl_ok = (appimg && appimg[0])
+            ? zl_apply_launcher_self_update(&wa->upd_copy.launcher, &wa->auth_copy, &s_linux_http, appimg, linux_log_cb, NULL, &exit_relaunch)
+            : false;
+        ok = zc_ok && zl_ok;
+    } else if (wa->kind == WORK_DL_ZUPATHER) {
+        ok = zl_download_zupather(wa->game_root, &wa->zp_copy, &wa->auth_copy, &s_linux_http, linux_log_cb, NULL);
     }
 
     pthread_mutex_lock(&g_ui_mtx);
@@ -361,6 +692,14 @@ static void *worker_thread_main(void *arg) {
         zl_ui_push_log(&g_ui, ok ? "[DONE] ZuCompleluxe installed into extras/!" : "[FAIL] ZuCompleluxe install failed.");
     } else if (wa->kind == WORK_LAUNCH_GAME) {
         zl_ui_push_log(&g_ui, "[READY] Session ended.");
+    } else if (wa->kind == WORK_UPD_LAUNCHER || wa->kind == WORK_UPD_ALL) {
+        if (exit_relaunch) g_should_exit = 1;
+        else zl_ui_push_log(&g_ui, ok ? "[DONE] Update applied." : "[FAIL] Self-update failed.");
+    } else if (wa->kind == WORK_UPD_ZC) {
+        zl_ui_push_log(&g_ui, ok ? "[DONE] ZuCompleluxe updated!" : "[FAIL] ZuCompleluxe update failed.");
+    } else if (wa->kind == WORK_DL_ZUPATHER) {
+        if (ok) g_ui.zupather = wa->zp_copy;
+        zl_ui_push_log(&g_ui, ok ? "[DONE] ZuPather installed into extras/tools/ZuPather/." : "[FAIL] ZuPather download failed.");
     }
     g_worker_active = 0;
     g_dirty = 1;
@@ -379,7 +718,12 @@ static void start_worker(ZlLinuxWorkKind kind, const char *title) {
     snprintf(wa->selected_mod, sizeof(wa->selected_mod), "%s", g_ui.cfg.selected_mod);
     snprintf(wa->selected_patch, sizeof(wa->selected_patch), "%s", g_ui.cfg.selected_patch);
     wa->share_userdata = g_ui.cfg.share_vanilla_userdata;
+    wa->use_zumatest_log = g_ui.cfg.use_zumatest_log;
+    wa->suppress_zumatest_log = (g_ui.report.has_zumatest_log && !g_ui.cfg.use_zumatest_log);
     wa->zc_opts = g_ui.zc_opts;
+    wa->auth_copy = g_ui.auth;
+    wa->upd_copy = g_ui.updates;
+    wa->zp_copy = g_ui.zupather;
 
     g_ui.busy = true;
     snprintf(g_ui.busy_title, sizeof(g_ui.busy_title), "%s", title);
@@ -451,6 +795,54 @@ static bool handle_pending_action_unlocked(void) {
             break;
         case ZL_ACTION_LAUNCH_GAME:
             start_worker(WORK_LAUNCH_GAME, "Running Zuma Deluxe...");
+            break;
+        case ZL_ACTION_VERIFY_REPO_AUTH:
+            spawn_linux_async(1, g_ui.pending_prov);
+            break;
+        case ZL_ACTION_DISCONNECT_REPO:
+            zl_repo_auth_disconnect(&g_ui.auth, g_ui.pending_prov);
+            g_ui.repo_token_input[0] = '\0';
+            snprintf(g_ui.repo_status[g_ui.pending_prov], 160, "Not Connected");
+            snprintf(g_ui.repo_detail[g_ui.pending_prov], 256, "Disconnected. Enter a Personal Access Token to reconnect.");
+            break;
+        case ZL_ACTION_PASTE_TOKEN: {
+            char *clip = SDL_GetClipboardText();
+            if (clip) {
+                zl_ui_paste_token(&g_ui, clip);
+                SDL_free(clip);
+            }
+            break;
+        }
+        case ZL_ACTION_CHECK_UPDATES:
+            spawn_linux_async(2, 0);
+            break;
+        case ZL_ACTION_APPLY_LAUNCHER_UPDATE:
+            start_worker(WORK_UPD_LAUNCHER, "Updating ZuLauncher...");
+            break;
+        case ZL_ACTION_APPLY_ZC_UPDATE:
+            start_worker(WORK_UPD_ZC, "Updating ZuCompleluxe...");
+            break;
+        case ZL_ACTION_APPLY_ALL_UPDATES:
+            start_worker(WORK_UPD_ALL, "Updating ZuCompleluxe & ZuLauncher...");
+            break;
+        case ZL_ACTION_CHECK_ZUPATHER:
+            spawn_linux_async(3, 0);
+            break;
+        case ZL_ACTION_DOWNLOAD_ZUPATHER:
+            start_worker(WORK_DL_ZUPATHER, "Downloading ZuPather...");
+            break;
+        case ZL_ACTION_LAUNCH_ZUPATHER:
+            if (g_ui.zupather.installed_bin_path[0]) {
+                pid_t pid = fork();
+                if (pid == 0) {
+                    const char *av[] = { g_ui.zupather.installed_bin_path, g_ui.game_root[0] ? g_ui.game_root : NULL, NULL };
+                    execv(g_ui.zupather.installed_bin_path, (char *const *)av);
+                    _exit(127);
+                }
+            }
+            break;
+        case ZL_ACTION_OPEN_URL:
+            open_url_linux(g_ui.pending_url);
             break;
         case ZL_ACTION_EXIT:
             return false;
@@ -638,6 +1030,9 @@ int main(int argc, char **argv) {
         }
     }
 
+    g_orig_argv = argv;
+    zl_updater_cleanup_self_residuals(getenv("APPIMAGE"));
+
     if (cli_validate && cli_validate[0]) {
         ZlValidationReport r;
         zl_validate_zuma_dir(cli_validate, &r);
@@ -702,6 +1097,18 @@ int main(int argc, char **argv) {
     if (cli_modal) {
         if (strcmp(cli_modal, "zc") == 0) g_ui.modal = ZL_MODAL_ZC_INSTALL;
         else if (strcmp(cli_modal, "mod") == 0) g_ui.modal = ZL_MODAL_MOD_SOURCE;
+        else if (strcmp(cli_modal, "github") == 0) zl_ui_open_auth_modal(&g_ui, ZL_PROV_GITHUB, ZL_MODAL_NONE);
+        else if (strcmp(cli_modal, "gitlab") == 0) zl_ui_open_auth_modal(&g_ui, ZL_PROV_GITLAB, ZL_MODAL_NONE);
+        else if (strcmp(cli_modal, "updates") == 0) {
+            g_ui.modal = ZL_MODAL_UPDATES;
+            g_ui.updates.checked = true;
+            g_ui.updates.launcher.has_release = false;
+            snprintf(g_ui.updates.launcher.err, sizeof(g_ui.updates.launcher.err), "Click Check Again to query GitHub & GitLab.");
+        } else if (strcmp(cli_modal, "zupather") == 0) {
+            zl_refresh_local_zupather(g_ui.game_root, &g_ui.zupather);
+            g_ui.modal = ZL_MODAL_ZUPATHER;
+        } else if (strcmp(cli_modal, "prefs") == 0) g_ui.modal = ZL_MODAL_PREFERENCES;
+        else if (strcmp(cli_modal, "shortcuts") == 0) g_ui.modal = ZL_MODAL_SHORTCUTS;
         else if (strcmp(cli_modal, "about") == 0) g_ui.modal = ZL_MODAL_ABOUT;
     }
 
@@ -745,11 +1152,24 @@ int main(int argc, char **argv) {
     }
 
     bool running = true;
+    SDL_StartTextInput();
+    if (g_ui.cfg.auto_update_mode > 0) {
+        g_ui.updates.checking = true;
+        spawn_linux_async(2, 0);
+    }
     float mx = 0.0f, my = 0.0f;
     bool mouse_down = false;
     uint32_t last_ticks = SDL_GetTicks();
 
     while (running) {
+        if (g_should_exit) {
+            const char *appimg = getenv("APPIMAGE");
+            if (appimg && appimg[0] && g_orig_argv) {
+                execv(appimg, g_orig_argv);
+            }
+            running = false;
+            break;
+        }
         SDL_Event ev;
         int wait_ms = (g_dirty || g_worker_active) ? 16 : 250;
         bool has_ev = (SDL_WaitEventTimeout(&ev, wait_ms) == 1);
@@ -791,6 +1211,31 @@ int main(int argc, char **argv) {
                         g_dirty = 1;
                     }
                     break;
+                case SDL_TEXTINPUT:
+                    pthread_mutex_lock(&g_ui_mtx);
+                    zl_ui_on_text_input(&g_ui, ev.text.text);
+                    pthread_mutex_unlock(&g_ui_mtx);
+                    g_dirty = 1;
+                    break;
+                case SDL_KEYDOWN: {
+                    bool ctrl = (ev.key.keysym.mod & KMOD_CTRL) != 0;
+                    SDL_Keycode sym = ev.key.keysym.sym;
+                    int kc = 0;
+                    if (sym == SDLK_BACKSPACE) kc = 8;
+                    else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) kc = 13;
+                    else if (sym == SDLK_ESCAPE) kc = 27;
+                    else if (sym == SDLK_F5) kc = 116;
+                    else if (sym == SDLK_COMMA) kc = ',';
+                    else if (sym >= SDLK_a && sym <= SDLK_z) kc = (int)sym;
+                    if (kc) {
+                        pthread_mutex_lock(&g_ui_mtx);
+                        zl_ui_on_key(&g_ui, kc, ctrl);
+                        if (!handle_pending_action_unlocked()) running = false;
+                        pthread_mutex_unlock(&g_ui_mtx);
+                        g_dirty = 1;
+                    }
+                    break;
+                }
                 case SDL_MOUSEWHEEL: {
                     float dy = (float)ev.wheel.y;
                     wheel_dy += dy;

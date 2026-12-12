@@ -142,6 +142,7 @@ void zl_ui_refresh(ZlUiState *st) {
     if (!st) return;
     zl_validate_zuma_dir(st->game_root, &st->report);
     zl_extras_scan(st->game_root, &st->catalog);
+    zl_refresh_local_zupather(st->game_root, &st->zupather);
 
     if (st->cfg.selected_mod[0]) {
         bool found = false;
@@ -187,6 +188,29 @@ void zl_ui_set_game_dir(ZlUiState *st, const char *dir_path) {
     }
 }
 
+static void refresh_auth_labels(ZlUiState *st) {
+    if (st->auth.gh_connected && st->auth.gh_user[0]) {
+        snprintf(st->repo_status[0], sizeof(st->repo_status[0]), "Connected as @%s", st->auth.gh_user);
+        snprintf(st->repo_detail[0], sizeof(st->repo_detail[0]), "%s",
+                 st->auth.gh_repo_ok ? "Verified private access to rizkybayuu/ZuCompleluxe. Full Edition downloads & updates unlocked."
+                                     : "Signed in; click Verify Access to check private rizkybayuu/ZuCompleluxe access.");
+    } else {
+        snprintf(st->repo_status[0], sizeof(st->repo_status[0]), "Not Connected");
+        snprintf(st->repo_detail[0], sizeof(st->repo_detail[0]),
+                 "Enter a GitHub Personal Access Token (repo scope) to download or update ZuCompleluxe (Full).");
+    }
+    if (st->auth.gl_connected && st->auth.gl_user[0]) {
+        snprintf(st->repo_status[1], sizeof(st->repo_status[1]), "Connected as @%s", st->auth.gl_user);
+        snprintf(st->repo_detail[1], sizeof(st->repo_detail[1]), "%s",
+                 st->auth.gl_repo_ok ? "Verified private access to rizkybayuu/ZuCompleluxe. Full Edition downloads & updates unlocked."
+                                     : "Signed in; click Verify Access to check private rizkybayuu/ZuCompleluxe access.");
+    } else {
+        snprintf(st->repo_status[1], sizeof(st->repo_status[1]), "Not Connected");
+        snprintf(st->repo_detail[1], sizeof(st->repo_detail[1]),
+                 "Enter a GitLab Personal Access Token (read_api scope) to download or update ZuCompleluxe (Full).");
+    }
+}
+
 void zl_ui_init(ZlUiState *st, const char *initial_dir) {
     memset(st, 0, sizeof(*st));
     zl_config_defaults(&st->cfg);
@@ -196,10 +220,130 @@ void zl_ui_init(ZlUiState *st, const char *initial_dir) {
     st->zc_opts.official_spheres = true;
     st->zc_opts.target_w = 1200;
     st->zc_opts.target_h = 675;
+    zl_repo_auth_init(&st->auth, NULL);
+    refresh_auth_labels(st);
     if (initial_dir && initial_dir[0]) {
         zl_ui_set_game_dir(st, initial_dir);
     } else {
         zl_ui_push_log(st, "Select your Zuma Deluxe folder to begin.");
+    }
+}
+
+void zl_ui_open_auth_modal(ZlUiState *st, int prov, ZlModalKind return_modal) {
+    if (!st) return;
+    st->open_menu = 0;
+    st->pending_prov = (prov == ZL_PROV_GITLAB) ? ZL_PROV_GITLAB : ZL_PROV_GITHUB;
+    st->auth_return_modal = return_modal;
+    st->repo_token_input[0] = '\0';
+    refresh_auth_labels(st);
+    st->modal = (st->pending_prov == ZL_PROV_GITLAB) ? ZL_MODAL_GITLAB : ZL_MODAL_GITHUB;
+}
+
+void zl_ui_open_updates_modal(ZlUiState *st, bool trigger_check) {
+    if (!st) return;
+    st->open_menu = 0;
+    st->modal = ZL_MODAL_UPDATES;
+    if (trigger_check && !st->updates.checking) {
+        st->updates.checking = true;
+        st->pending_action = ZL_ACTION_CHECK_UPDATES;
+    }
+}
+
+void zl_ui_open_zupather_modal(ZlUiState *st, bool trigger_check) {
+    if (!st) return;
+    st->open_menu = 0;
+    zl_refresh_local_zupather(st->game_root, &st->zupather);
+    st->modal = ZL_MODAL_ZUPATHER;
+    if (trigger_check && !st->zupather.checking) {
+        st->zupather.checking = true;
+        st->pending_action = ZL_ACTION_CHECK_ZUPATHER;
+    }
+}
+
+void zl_ui_paste_token(ZlUiState *st, const char *clip_text) {
+    if (!st || !clip_text) return;
+    size_t out = 0;
+    for (size_t i = 0; clip_text[i] && out + 1 < sizeof(st->repo_token_input); ++i) {
+        unsigned char c = (unsigned char)clip_text[i];
+        if (c >= 0x21 && c <= 0x7E) {
+            st->repo_token_input[out++] = (char)c;
+        }
+    }
+    st->repo_token_input[out] = '\0';
+}
+
+void zl_ui_on_text_input(ZlUiState *st, const char *utf8_text) {
+    if (!st || !utf8_text) return;
+    if (st->modal != ZL_MODAL_GITHUB && st->modal != ZL_MODAL_GITLAB) return;
+    size_t cur = strlen(st->repo_token_input);
+    for (size_t i = 0; utf8_text[i] && cur + 1 < sizeof(st->repo_token_input); ++i) {
+        unsigned char c = (unsigned char)utf8_text[i];
+        if (c >= 0x21 && c <= 0x7E) {
+            st->repo_token_input[cur++] = (char)c;
+        }
+    }
+    st->repo_token_input[cur] = '\0';
+}
+
+void zl_ui_on_key(ZlUiState *st, int key_code, bool ctrl_down) {
+    if (!st) return;
+    if (st->modal == ZL_MODAL_GITHUB || st->modal == ZL_MODAL_GITLAB) {
+        int prov = (st->modal == ZL_MODAL_GITLAB) ? ZL_PROV_GITLAB : ZL_PROV_GITHUB;
+        if (key_code == 8) { /* Backspace */
+            size_t len = strlen(st->repo_token_input);
+            if (len > 0) st->repo_token_input[len - 1] = '\0';
+            return;
+        }
+        if (key_code == 13) { /* Enter */
+            if (!st->repo_busy[prov]) {
+                st->pending_prov = prov;
+                st->repo_busy[prov] = true;
+                st->pending_action = ZL_ACTION_VERIFY_REPO_AUTH;
+            }
+            return;
+        }
+        if (ctrl_down && (key_code == 'V' || key_code == 'v')) {
+            st->pending_prov = prov;
+            st->pending_action = ZL_ACTION_PASTE_TOKEN;
+            return;
+        }
+        if (key_code == 27) { /* Escape */
+            st->modal = st->auth_return_modal;
+            st->auth_return_modal = ZL_MODAL_NONE;
+            return;
+        }
+        return;
+    }
+
+    if (key_code == 27) { /* Escape closes menus/modals */
+        if (st->open_menu != 0) { st->open_menu = 0; return; }
+        if (st->modal != ZL_MODAL_NONE && !st->busy) { st->modal = ZL_MODAL_NONE; return; }
+        return;
+    }
+    if (st->busy || st->modal != ZL_MODAL_NONE) return;
+
+    if (key_code == 116) { /* F5 */
+        st->open_menu = 0;
+        zl_ui_refresh(st);
+        zl_ui_push_log(st, "[REFRESH] Rescanned Zuma folder and extras/.");
+        return;
+    }
+    if (!ctrl_down) return;
+    switch (key_code) {
+        case 'O': case 'o': st->open_menu = 0; st->pending_action = ZL_ACTION_PICK_ZUMA_DIR; break;
+        case 'S': case 's': if (can_separate_root(st)) { st->open_menu = 0; st->pending_action = ZL_ACTION_SETUP_SEPARATE; } break;
+        case 'I': case 'i': if (can_install_to_extras(st)) { st->open_menu = 0; st->modal = ZL_MODAL_ZC_INSTALL; } break;
+        case 'M': case 'm': if (can_install_to_extras(st)) { st->open_menu = 0; st->modal = ZL_MODAL_MOD_SOURCE; } break;
+        case 'L': case 'l': if (can_launch_game(st)) { st->open_menu = 0; st->pending_action = ZL_ACTION_LAUNCH_GAME; } break;
+        case 'T': case 't':
+            st->open_menu = 0;
+            st->cfg.theme = st->cfg.theme ? 0 : 1;
+            zl_config_save(st->game_root, &st->cfg);
+            st->pending_action = ZL_ACTION_TOGGLE_THEME;
+            break;
+        case 'H': case 'h': st->open_menu = 0; st->modal = ZL_MODAL_SHORTCUTS; break;
+        case ',': st->open_menu = 0; st->modal = ZL_MODAL_PREFERENCES; break;
+        default: break;
     }
 }
 
@@ -507,6 +651,256 @@ static void on_click_toggle_share_ud(Clay_ElementId id, Clay_PointerData pd, voi
     }
 }
 
+static void on_click_toggle_zumatest_log(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
+        st->open_menu = 0;
+        st->cfg.use_zumatest_log = !st->cfg.use_zumatest_log;
+        zl_config_save(st->game_root, &st->cfg);
+        zl_ui_push_log(st, st->cfg.use_zumatest_log
+            ? "[DEV] zumatest.log enabled for next launch."
+            : "[DEV] zumatest.log disabled for next launch (file untouched in ./).");
+    }
+}
+
+static void on_click_open_prefs(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        st->open_menu = 0;
+        refresh_auth_labels(st);
+        st->modal = ZL_MODAL_PREFERENCES;
+    }
+}
+
+static void on_click_open_shortcuts(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        st->open_menu = 0;
+        st->shortcuts_page = 0;
+        st->modal = ZL_MODAL_SHORTCUTS;
+    }
+}
+
+static void on_click_open_coffee(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        st->open_menu = 0;
+        st->modal = ZL_MODAL_COFFEE;
+    }
+}
+
+static void on_click_open_github(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        ZlModalKind ret = (st->modal == ZL_MODAL_ZC_INSTALL || st->modal == ZL_MODAL_UPDATES || st->modal == ZL_MODAL_PREFERENCES) ? st->modal : ZL_MODAL_NONE;
+        zl_ui_open_auth_modal(st, ZL_PROV_GITHUB, ret);
+    }
+}
+
+static void on_click_open_gitlab(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        ZlModalKind ret = (st->modal == ZL_MODAL_ZC_INSTALL || st->modal == ZL_MODAL_UPDATES || st->modal == ZL_MODAL_PREFERENCES) ? st->modal : ZL_MODAL_NONE;
+        zl_ui_open_auth_modal(st, ZL_PROV_GITLAB, ret);
+    }
+}
+
+static void on_click_open_updates(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        zl_ui_open_updates_modal(st, true);
+    }
+}
+
+static void on_click_open_zupather(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        zl_ui_open_zupather_modal(st, true);
+    }
+}
+
+static void on_click_cycle_auto_update(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        st->cfg.auto_update_mode = (st->cfg.auto_update_mode + 1) % 3;
+        zl_config_save(st->game_root, &st->cfg);
+    }
+}
+
+static void on_click_auto_upd_0(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) { st->cfg.auto_update_mode = 0; zl_config_save(st->game_root, &st->cfg); }
+}
+static void on_click_auto_upd_1(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) { st->cfg.auto_update_mode = 1; zl_config_save(st->game_root, &st->cfg); }
+}
+static void on_click_auto_upd_2(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) { st->cfg.auto_update_mode = 2; zl_config_save(st->game_root, &st->cfg); }
+}
+
+static void on_click_repo_paste(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        st->pending_prov = (st->modal == ZL_MODAL_GITLAB) ? ZL_PROV_GITLAB : ZL_PROV_GITHUB;
+        st->pending_action = ZL_ACTION_PASTE_TOKEN;
+    }
+}
+
+static void on_click_repo_token_box(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+#ifdef __ANDROID__
+        st->pending_prov = (st->modal == ZL_MODAL_GITLAB) ? ZL_PROV_GITLAB : ZL_PROV_GITHUB;
+        st->pending_action = ZL_ACTION_PROMPT_TOKEN_INPUT;
+#else
+        (void)st;
+#endif
+    }
+}
+
+static void on_click_repo_pri(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    int prov = (st->modal == ZL_MODAL_GITLAB) ? ZL_PROV_GITLAB : ZL_PROV_GITHUB;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->repo_busy[prov]) {
+        st->pending_prov = prov;
+        st->repo_busy[prov] = true;
+        st->pending_action = ZL_ACTION_VERIFY_REPO_AUTH;
+    }
+}
+
+static void on_click_repo_sec(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    int prov = (st->modal == ZL_MODAL_GITLAB) ? ZL_PROV_GITLAB : ZL_PROV_GITHUB;
+    bool conn = (prov == ZL_PROV_GITLAB) ? st->auth.gl_connected : st->auth.gh_connected;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->repo_busy[prov]) {
+        if (conn) {
+            st->pending_prov = prov;
+            st->pending_action = ZL_ACTION_DISCONNECT_REPO;
+        } else {
+            snprintf(st->pending_url, sizeof(st->pending_url), "%s",
+                     (prov == ZL_PROV_GITLAB)
+                     ? "https://gitlab.com/-/user_settings/personal_access_tokens?name=ZuLauncher-Updater&scopes=read_api"
+                     : "https://github.com/settings/tokens/new?description=ZuLauncher-Updater&scopes=repo");
+            st->pending_action = ZL_ACTION_OPEN_URL;
+        }
+    }
+}
+
+static void on_click_repo_close(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
+        st->modal = st->auth_return_modal;
+        st->auth_return_modal = ZL_MODAL_NONE;
+    }
+}
+
+static void on_click_upd_check_again(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->updates.checking && !st->busy) {
+        st->updates.checking = true;
+        st->pending_action = ZL_ACTION_CHECK_UPDATES;
+    }
+}
+static void on_click_upd_launcher(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
+        st->log_count = 0;
+        st->modal = ZL_MODAL_PROGRESS;
+        snprintf(st->busy_title, sizeof(st->busy_title), "Updating ZuLauncher...");
+        st->pending_action = ZL_ACTION_APPLY_LAUNCHER_UPDATE;
+    }
+}
+static void on_click_upd_zc(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
+        st->log_count = 0;
+        st->modal = ZL_MODAL_PROGRESS;
+        snprintf(st->busy_title, sizeof(st->busy_title), "Updating ZuCompleluxe...");
+        st->pending_action = ZL_ACTION_APPLY_ZC_UPDATE;
+    }
+}
+static void on_click_upd_all(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
+        st->log_count = 0;
+        st->modal = ZL_MODAL_PROGRESS;
+        snprintf(st->busy_title, sizeof(st->busy_title), "Updating ZuCompleluxe & ZuLauncher...");
+        st->pending_action = ZL_ACTION_APPLY_ALL_UPDATES;
+    }
+}
+static void on_click_upd_releases(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        snprintf(st->pending_url, sizeof(st->pending_url), "%s",
+                 st->updates.compleluxe.html_url[0] ? st->updates.compleluxe.html_url : ZL_GH_LITE_LATEST_WEB);
+        st->pending_action = ZL_ACTION_OPEN_URL;
+    }
+}
+static void on_click_zp_dl(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
+        st->log_count = 0;
+        st->modal = ZL_MODAL_PROGRESS;
+        snprintf(st->busy_title, sizeof(st->busy_title), "Downloading ZuPather...");
+        st->pending_action = ZL_ACTION_DOWNLOAD_ZUPATHER;
+    }
+}
+static void on_click_zp_launch(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy && st->zupather.installed_locally) {
+        st->modal = ZL_MODAL_NONE;
+        st->pending_action = ZL_ACTION_LAUNCH_ZUPATHER;
+    }
+}
+static void on_click_zp_rel(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        snprintf(st->pending_url, sizeof(st->pending_url), "%s",
+                 st->zupather.release.html_url[0] ? st->zupather.release.html_url : ZL_GH_ZUPATHER_WEB);
+        st->pending_action = ZL_ACTION_OPEN_URL;
+    }
+}
+static void on_click_open_kofi(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        snprintf(st->pending_url, sizeof(st->pending_url), "%s", ZL_KOFI_URL);
+        st->pending_action = ZL_ACTION_OPEN_URL;
+    }
+}
+static void on_click_open_web_zc(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        snprintf(st->pending_url, sizeof(st->pending_url), "%s", ZL_WEB_ZC);
+        st->pending_action = ZL_ACTION_OPEN_URL;
+    }
+}
+static void on_click_open_web_zp(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        snprintf(st->pending_url, sizeof(st->pending_url), "%s", ZL_WEB_ZP);
+        st->pending_action = ZL_ACTION_OPEN_URL;
+    }
+}
+static void on_click_sc_prev(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st->shortcuts_page > 0) st->shortcuts_page--;
+}
+static void on_click_sc_next(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st->shortcuts_page < 1) st->shortcuts_page++;
+}
+
 static void on_click_launch(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
@@ -538,6 +932,14 @@ static void on_click_launch(Clay_ElementId id, Clay_PointerData pd, void *ud) {
             }
         }
         st->pending_action = ZL_ACTION_LAUNCH_GAME;
+    }
+}
+
+static void on_click_close_menu(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        st->open_menu = 0;
     }
 }
 
@@ -619,7 +1021,6 @@ static void on_click_zc_ed_lite(Clay_ElementId id, Clay_PointerData pd, void *ud
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
         st->zc_opts.is_lite = true;
-        st->zc_opts.full_game = false;
         st->zc_opts.local_pkg_path[0] = '\0';
         sync_local_pkg_autodetect(st);
     }
@@ -628,7 +1029,7 @@ static void on_click_zc_ed_lite(Clay_ElementId id, Clay_PointerData pd, void *ud
 static void on_click_zc_mode_fullgame(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->zc_opts.is_lite) {
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
         st->zc_opts.full_game = true;
         st->zc_opts.target_w = 1200;
         st->zc_opts.target_h = 675;
@@ -857,10 +1258,11 @@ static void render_checkbox_row(
     }
 }
 
-static void build_menu_dropdown_item(
+static void build_menu_dropdown_item_sc(
     const char *id_name,
     uint32_t idx,
     const char *label,
+    const char *shortcut,
     bool enabled,
     bool checked,
     const ZlThemePalette *pal,
@@ -873,7 +1275,8 @@ static void build_menu_dropdown_item(
     uint32_t row_bg = hov ? (dark ? 0x263652FFu : 0xDCE8FAFFu) : 0x00000000u;
     uint32_t row_bd = hov ? (dark ? 0x466EB4FFu : 0x8CB4EBFFu) : 0x00000000u;
     uint32_t tc     = !enabled ? pal->text_dim
-                    : (hov ? (dark ? 0xFFFFFFFFu : 0x0A1428FFu) : pal->text_primary);
+                    : (hov ? (dark ? 0xFFFFFFFFu : 0x0A1428FFu) : (checked ? pal->text_accent_blue : pal->text_primary));
+    uint32_t sc_col = !enabled ? pal->text_dim : pal->text_secondary;
     CLAY(eid, {
         .layout = {
             .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MENU_ITEM_H) },
@@ -905,6 +1308,25 @@ static void build_menu_dropdown_item(
             .textColor = c_col(tc),
             .wrapMode = CLAY_TEXT_WRAP_NONE
         }));
+        CLAY(CLAY_SIDI(c_str(id_name), 93), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
+        if (shortcut && shortcut[0]) {
+            CLAY_TEXT(c_str(shortcut), CLAY_TEXT_CONFIG({
+                .fontId = 2, .fontSize = 11,
+                .textColor = c_col(sc_col),
+                .wrapMode = CLAY_TEXT_WRAP_NONE
+            }));
+        }
+    }
+}
+
+static void build_menu_dropdown_sep(const char *id_name, const ZlThemePalette *pal) {
+    CLAY(CLAY_SIDI(c_str(id_name), 0), {
+        .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(5) }, .padding = { 4, 4, 2, 2 } }
+    }) {
+        CLAY(CLAY_SIDI(c_str(id_name), 1), {
+            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+            .backgroundColor = c_col(pal->bar_border)
+        }) {}
     }
 }
 
@@ -979,6 +1401,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
     (void)pointer_y;
     (void)wheel_delta;
     st->pointer_down = pointer_down;
+    st->caret_anim_t += 0.016f;
     s_ptr_down_frame = pointer_down;
 
     const ZlThemePalette *pal = zl_ui_palette(st->cfg.theme);
@@ -1156,9 +1579,6 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                     .fontId = 3, .fontSize = 11, .textColor = c_col(badge_fg), .wrapMode = CLAY_TEXT_WRAP_NONE
                 }));
             }
-
-            build_zc_btn("BtnTheme", 0, dark ? "Light Theme" : "Dark Theme", ZL_BTN_NEUTRAL, true,
-                         90.0f, ZL_UI_TB_BTN_H, false, 12, pal, dark, on_click_theme, st);
         }
 
         /* 3. Header Banner (Matches ZuCompleluxe ZCHeader + ZCVerBadge) */
@@ -1278,6 +1698,8 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                  0.0f, ZL_UI_ACT_BTN_H, true, 12, pal, dark, on_click_open_zc_modal, st);
                     build_zc_btn("BtnInstallMod", 0, "Install Mod / Patch...", ZL_BTN_NEUTRAL, inst_enabled,
                                  0.0f, ZL_UI_ACT_BTN_H, true, 12, pal, dark, on_click_open_mod_installer, st);
+                    build_zc_btn("BtnOpenZuPather", 0, "ZuPather...", ZL_BTN_NEUTRAL, !st->busy,
+                                 106.0f, ZL_UI_ACT_BTN_H, false, 12, pal, dark, on_click_open_zupather, st);
                 }
 
                 uint32_t hint_col = pal->text_secondary;
@@ -1626,10 +2048,15 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
             CLAY(CLAY_ID("ZCFootBtns"), {
                 .layout = {
                     .sizing = { side_by_side ? CLAY_SIZING_FIT(0) : CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_FOOTER_BTN_H) },
-                    .childGap = 10,
+                    .childGap = 8,
                     .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
                 }
             }) {
+                if (st->report.has_zumatest_log) {
+                    render_checkbox_row("ChkZumaTestLog", "ChkZumaTestLogBox", "zumatest.log",
+                                        st->cfg.use_zumatest_log, !st->busy, ZL_UI_FOOTER_BTN_H,
+                                        pal, dark, on_click_toggle_zumatest_log, st);
+                }
                 render_checkbox_row("ChkShareUD", "ChkShareUDBox", "Share Vanilla Saves",
                                     st->cfg.share_vanilla_userdata, !st->busy, ZL_UI_FOOTER_BTN_H,
                                     pal, dark, on_click_toggle_share_ud, st);
@@ -1639,9 +2066,37 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
             }
         }
 
-        /* 6. Top Menu Dropdown Popups */
+        /* 6. Top Menu Dropdown Popups (1:1 ZuCompleluxe Parity) */
         if (st->open_menu > 0 && st->modal == ZL_MODAL_NONE) {
-            float menu_x = 6.0f + (float)(st->open_menu - 1) * 44.0f;
+            CLAY(CLAY_ID("ZLDropBackdrop"), {
+                .floating = { .attachTo = CLAY_ATTACH_TO_ROOT, .zIndex = 35 },
+                .layout = { .sizing = { CLAY_SIZING_FIXED(win_w), CLAY_SIZING_FIXED(win_h) } }
+            }) {
+                Clay_OnHover(on_click_close_menu, st);
+            }
+            static char s_gh_menu_lbl[96];
+            static char s_gl_menu_lbl[96];
+            static char s_auto_menu_lbl[64];
+            if (st->auth.gh_connected && st->auth.gh_user[0]) {
+                snprintf(s_gh_menu_lbl, sizeof(s_gh_menu_lbl), "GitHub Connected (@%s)...", st->auth.gh_user);
+            } else {
+                snprintf(s_gh_menu_lbl, sizeof(s_gh_menu_lbl), "Connect to GitHub...");
+            }
+            if (st->auth.gl_connected && st->auth.gl_user[0]) {
+                snprintf(s_gl_menu_lbl, sizeof(s_gl_menu_lbl), "GitLab Connected (@%s)...", st->auth.gl_user);
+            } else {
+                snprintf(s_gl_menu_lbl, sizeof(s_gl_menu_lbl), "Connect to GitLab...");
+            }
+            const char *am_txt = (st->cfg.auto_update_mode == 0) ? "Off"
+                               : ((st->cfg.auto_update_mode == 2) ? "Auto" : "Always Ask");
+            snprintf(s_auto_menu_lbl, sizeof(s_auto_menu_lbl), "Auto-Update: %s", am_txt);
+
+            float menu_x = 6.0f;
+            if (st->open_menu == 2) menu_x = 46.0f;
+            else if (st->open_menu == 3) menu_x = 92.0f;
+            else if (st->open_menu == 4) menu_x = 156.0f;
+            float pop_w = (st->open_menu == 4) ? 268.0f : 254.0f;
+
             CLAY(CLAY_ID("ZLDropMenu"), {
                 .floating = {
                     .attachTo = CLAY_ATTACH_TO_ROOT,
@@ -1649,7 +2104,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                     .zIndex = 40
                 },
                 .layout = {
-                    .sizing = { CLAY_SIZING_FIXED(224), CLAY_SIZING_FIT(0) },
+                    .sizing = { CLAY_SIZING_FIXED(pop_w), CLAY_SIZING_FIT(0) },
                     .layoutDirection = CLAY_TOP_TO_BOTTOM,
                     .padding = { 4, 4, 4, 4 },
                     .childGap = 2
@@ -1659,21 +2114,41 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                 .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
             }) {
                 if (st->open_menu == 1) {
-                    build_menu_dropdown_item("MFDir", 0, "Select Game Folder...", !st->busy, false, pal, dark, on_click_folder, st);
-                    build_menu_dropdown_item("MFSep", 0, sep_label, sep_enabled, false, pal, dark, on_click_setup_separate, st);
-                    build_menu_dropdown_item("MFZC", 0, "Install ZuCompleluxe...", inst_enabled, false, pal, dark, on_click_open_zc_modal, st);
-                    build_menu_dropdown_item("MFMod", 0, "Install Mod / Patch...", inst_enabled, false, pal, dark, on_click_open_mod_installer, st);
-                    build_menu_dropdown_item("MFLaunch", 0, "Launch Zuma", launch_enabled, false, pal, dark, on_click_launch, st);
-                    build_menu_dropdown_item("MFExit", 0, "Exit", true, false, pal, dark, on_click_exit, st);
+                    build_menu_dropdown_item_sc("MFDir", 0, "Select Game Folder...", "Ctrl+O", !st->busy, false, pal, dark, on_click_folder, st);
+                    build_menu_dropdown_item_sc("MFSep", 0, sep_label, "Ctrl+S", sep_enabled, false, pal, dark, on_click_setup_separate, st);
+                    build_menu_dropdown_item_sc("MFZC", 0, "Install ZuCompleluxe...", "Ctrl+I", inst_enabled, false, pal, dark, on_click_open_zc_modal, st);
+                    build_menu_dropdown_item_sc("MFMod", 0, "Install Mod / Patch...", "Ctrl+M", inst_enabled, false, pal, dark, on_click_open_mod_installer, st);
+                    build_menu_dropdown_item_sc("MFZP", 0, "Download ZuPather...", NULL, !st->busy, false, pal, dark, on_click_open_zupather, st);
+                    build_menu_dropdown_item_sc("MFLaunch", 0, "Launch Zuma", "Ctrl+L", launch_enabled, false, pal, dark, on_click_launch, st);
+                    build_menu_dropdown_sep("MFSep1", pal);
+                    build_menu_dropdown_item_sc("MFExit", 0, "Exit", "Alt+F4", true, false, pal, dark, on_click_exit, st);
                 } else if (st->open_menu == 2) {
-                    build_menu_dropdown_item("MVDark", 0, "Dark Theme", true, dark, pal, dark, on_click_theme_dark, st);
-                    build_menu_dropdown_item("MVLight", 0, "Light Theme", true, !dark, pal, dark, on_click_theme_light, st);
-                    build_menu_dropdown_item("MVRef", 0, "Refresh Catalog", !st->busy, false, pal, dark, on_click_refresh, st);
+                    build_menu_dropdown_item_sc("MVLight", 0, "Light Mode", NULL, true, !dark, pal, dark, on_click_theme_light, st);
+                    build_menu_dropdown_item_sc("MVDark", 0, "Dark Mode", NULL, true, dark, pal, dark, on_click_theme_dark, st);
+                    build_menu_dropdown_item_sc("MVTog", 0, "Toggle Theme", "Ctrl+T", true, false, pal, dark, on_click_theme, st);
+                    build_menu_dropdown_sep("MVSep1", pal);
+                    build_menu_dropdown_item_sc("MVRef", 0, "Rescan Game & Extras", "F5", !st->busy, false, pal, dark, on_click_refresh, st);
                 } else if (st->open_menu == 3) {
-                    build_menu_dropdown_item("MSUD", 0, "Share Vanilla Saves", !st->busy,
-                                             st->cfg.share_vanilla_userdata, pal, dark, on_click_toggle_share_ud, st);
+                    build_menu_dropdown_item_sc("MSPref", 0, "Preferences...", "Ctrl+,", !st->busy, false, pal, dark, on_click_open_prefs, st);
+                    build_menu_dropdown_sep("MSSep1", pal);
+                    build_menu_dropdown_item_sc("MSUD", 0, "Share Vanilla Saves", NULL, !st->busy,
+                                                st->cfg.share_vanilla_userdata, pal, dark, on_click_toggle_share_ud, st);
+                    if (st->report.has_zumatest_log) {
+                        build_menu_dropdown_item_sc("MSZTL", 0, "Use zumatest.log", NULL, !st->busy,
+                                                    st->cfg.use_zumatest_log, pal, dark, on_click_toggle_zumatest_log, st);
+                    }
                 } else if (st->open_menu == 4) {
-                    build_menu_dropdown_item("MHAbt", 0, "About ZuLauncher " ZL_VERSION_STR, true, false, pal, dark, on_click_about, st);
+                    build_menu_dropdown_item_sc("MHKeys", 0, "Keyboard Shortcuts...", "Ctrl+H", true, false, pal, dark, on_click_open_shortcuts, st);
+                    build_menu_dropdown_sep("MHSep1", pal);
+                    build_menu_dropdown_item_sc("MHGH", 0, s_gh_menu_lbl, NULL, !st->busy, st->auth.gh_connected, pal, dark, on_click_open_github, st);
+                    build_menu_dropdown_item_sc("MHGL", 0, s_gl_menu_lbl, NULL, !st->busy, st->auth.gl_connected, pal, dark, on_click_open_gitlab, st);
+                    build_menu_dropdown_item_sc("MHUpd", 0, "Check for Updates...", NULL, !st->busy, false, pal, dark, on_click_open_updates, st);
+                    build_menu_dropdown_item_sc("MHAuto", 0, s_auto_menu_lbl, NULL, !st->busy, (st->cfg.auto_update_mode != 0), pal, dark, on_click_cycle_auto_update, st);
+                    build_menu_dropdown_item_sc("MHZP", 0, "Download ZuPather...", NULL, !st->busy, false, pal, dark, on_click_open_zupather, st);
+                    build_menu_dropdown_sep("MHSep2", pal);
+                    build_menu_dropdown_item_sc("MHCoffee", 0, "Buy Me a Coffee...", NULL, true, false, pal, dark, on_click_open_coffee, st);
+                    build_menu_dropdown_sep("MHSep3", pal);
+                    build_menu_dropdown_item_sc("MHAbt", 0, "About " ZL_APP_NAME " " ZL_VERSION_STR, NULL, true, false, pal, dark, on_click_about, st);
                 }
             }
         }
@@ -1822,9 +2297,11 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                     } else if (st->modal == ZL_MODAL_ZC_INSTALL) {
                         static char s_src_note[320];
                         bool is_lite = st->zc_opts.is_lite;
-                        bool is_full_game = st->zc_opts.full_game && !is_lite;
+                        bool is_full_game = st->zc_opts.full_game;
                         int tw = is_full_game ? 1200 : st->zc_opts.target_w;
                         bool off_sph = is_full_game ? true : st->zc_opts.official_spheres;
+                        bool priv_ok = (st->auth.gh_connected && st->auth.gh_repo_ok) ||
+                                       (st->auth.gl_connected && st->auth.gl_repo_ok);
 
                         if (st->zc_opts.from_local_file) {
                             if (st->zc_opts.local_pkg_path[0]) {
@@ -1834,9 +2311,16 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                 snprintf(s_src_note, sizeof(s_src_note), "Click 'Local File...' to choose .apk / .zip / .exe / .AppImage");
                             }
                         } else if (!is_lite) {
-                            snprintf(s_src_note, sizeof(s_src_note), "Full repo is private; use Local File... or switch to Lite.");
+                            if (priv_ok) {
+                                snprintf(s_src_note, sizeof(s_src_note),
+                                         "Online: authenticated private ZuCompleluxe (Full) release.");
+                            } else {
+                                snprintf(s_src_note, sizeof(s_src_note),
+                                         "Private Full repo: connect GitHub/GitLab or use Local File.");
+                            }
                         } else {
-                            snprintf(s_src_note, sizeof(s_src_note), "Online: latest public ZuCompleluxe-lite release (GitLab / GitHub).");
+                            snprintf(s_src_note, sizeof(s_src_note),
+                                     "Online: latest public ZuCompleluxe-lite release (GitHub / GitLab).");
                         }
 
                         CLAY_TEXT(CLAY_STRING("Install ZuCompleluxe / Zuma Compleluxe"), CLAY_TEXT_CONFIG({
@@ -1876,7 +2360,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                 }
                             }
 
-                            /* Row 2: Mode */
+                            /* Row 2: Mode (Both Full & Lite support Full-Game and Patch-Only) */
                             CLAY(CLAY_ID("ZCRowMode"), {
                                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
                             }) {
@@ -1885,7 +2369,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                 }
                                 CLAY(CLAY_ID("ZCGrpMode"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 6 } }) {
                                     build_zc_btn("BtnZcModeFull", 0, "Full-Game", is_full_game ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
-                                                 !is_lite, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_mode_fullgame, st);
+                                                 true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_mode_fullgame, st);
                                     build_zc_btn("BtnZcModePO", 0, "Patch-Only", !is_full_game ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
                                                  true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_mode_patchonly, st);
                                 }
@@ -1951,15 +2435,29 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                 .clip = { .horizontal = true }
                             }) {
                                 CLAY_TEXT(c_str(s_src_note), CLAY_TEXT_CONFIG({
-                                    .fontId = 2, .fontSize = 11,
-                                    .textColor = c_col((!st->zc_opts.from_local_file && !is_lite) ? pal->text_accent_amber : pal->text_secondary),
+                                    .fontId = 0, .fontSize = 11,
+                                    .textColor = c_col((!st->zc_opts.from_local_file && !is_lite && !priv_ok) ? pal->text_accent_amber : pal->text_secondary),
                                     .wrapMode = CLAY_TEXT_WRAP_NONE
                                 }));
+                            }
+
+                            /* Optional Quick Repo Auth Row when Full + Online selected without private auth */
+                            if (!st->zc_opts.from_local_file && !is_lite && !priv_ok) {
+                                CLAY(CLAY_ID("ZCSrcAuthRow"), {
+                                    .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 6 }
+                                }) {
+                                    build_zc_btn("BtnZcConnGH", 0, "Connect GitHub...", ZL_BTN_PRIMARY_BLUE, true,
+                                                 0.0f, 24.0f, true, 11, pal, dark, on_click_open_github, st);
+                                    build_zc_btn("BtnZcConnGL", 0, "Connect GitLab...", ZL_BTN_NEUTRAL, true,
+                                                 0.0f, 24.0f, true, 11, pal, dark, on_click_open_gitlab, st);
+                                }
                             }
                         }
 
                         /* Right-aligned Footer: [ Cancel ] [ Install Now ] */
-                        bool can_start = st->zc_opts.from_local_file ? (st->zc_opts.local_pkg_path[0] != '\0') : is_lite;
+                        bool can_start = st->zc_opts.from_local_file
+                            ? (st->zc_opts.local_pkg_path[0] != '\0')
+                            : (is_lite || priv_ok);
                         CLAY(CLAY_ID("ZcGoRow"), {
                             .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8 }
                         }) {
@@ -1968,6 +2466,375 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                          88.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
                             build_zc_btn("BtnZcStart", 0, "Install Now", ZL_BTN_PRIMARY_GREEN, can_start,
                                          116.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_zc_start, st);
+                        }
+                    } else if (st->modal == ZL_MODAL_GITHUB || st->modal == ZL_MODAL_GITLAB) {
+                        /* 1:1 ZuCompleluxe ZCRepoCard layout (zc_patcher_clay_app.c:L6278-6480) */
+                        int prov = (st->modal == ZL_MODAL_GITLAB) ? ZL_PROV_GITLAB : ZL_PROV_GITHUB;
+                        bool conn = (prov == ZL_PROV_GITLAB) ? st->auth.gl_connected : st->auth.gh_connected;
+                        bool repo_ok = (prov == ZL_PROV_GITLAB) ? st->auth.gl_repo_ok : st->auth.gh_repo_ok;
+                        bool busy = st->repo_busy[prov];
+                        uint32_t r_card_bg = dark ? 0x1A202CFFu : 0xFFFFFFFFu;
+                        uint32_t r_card_bd = dark ? 0x303A4EFFu : 0xD4DCE8FFu;
+                        uint32_t st_col = conn ? (repo_ok ? pal->text_accent_green : pal->text_accent_amber) : pal->text_primary;
+
+                        static char s_tok_masked[128];
+                        size_t tlen = strlen(st->repo_token_input);
+                        size_t mlen = (tlen > 48) ? 48 : tlen;
+                        for (size_t ti = 0; ti < mlen; ++ti) s_tok_masked[ti] = '*';
+                        s_tok_masked[mlen] = '\0';
+                        bool caret_on = (((int)(st->caret_anim_t * 2.0f) % 2) == 0);
+
+                        CLAY_TEXT(c_str(prov == ZL_PROV_GITLAB ? "Connect to GitLab" : "Connect to GitHub"), CLAY_TEXT_CONFIG({
+                            .fontId = 4, .fontSize = 16, .textColor = c_col(pal->text_accent_blue)
+                        }));
+                        CLAY_TEXT(c_str(prov == ZL_PROV_GITLAB
+                            ? "Save a GitLab session for Full beta-tester downloads & updates."
+                            : "Save a GitHub session for Full beta-tester downloads & updates."), CLAY_TEXT_CONFIG({
+                            .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary)
+                        }));
+
+                        CLAY(CLAY_ID("ZCRepoCard"), {
+                            .layout = {
+                                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                                .padding = { 14, 14, 12, 12 },
+                                .childGap = 8
+                            },
+                            .backgroundColor = c_col(r_card_bg),
+                            .cornerRadius = CLAY_CORNER_RADIUS(8),
+                            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(r_card_bd) }
+                        }) {
+                            CLAY_TEXT(c_str(st->repo_status[prov][0] ? st->repo_status[prov] : "Not Connected"), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 13, .textColor = c_col(st_col)
+                            }));
+                            CLAY_TEXT(c_str(st->repo_detail[prov]), CLAY_TEXT_CONFIG({
+                                .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary)
+                            }));
+
+                            if (!conn) {
+                                CLAY(CLAY_ID("ZCRepoTokenRow"), {
+                                    .layout = {
+                                        .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                                        .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26) },
+                                        .childGap = 8,
+                                        .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
+                                    }
+                                }) {
+                                    CLAY(CLAY_ID("ZCRepoTokenLbl"), {
+                                        .layout = { .sizing = { CLAY_SIZING_FIXED(48), CLAY_SIZING_FIXED(26) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                                    }) {
+                                        CLAY_TEXT(CLAY_STRING("Token:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary) }));
+                                    }
+                                    Clay_ElementId tbid = CLAY_ID("ZCRepoTokenBox");
+                                    CLAY(tbid, {
+                                        .layout = {
+                                            .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26) },
+                                            .padding = { 8, 8, 0, 0 },
+                                            .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
+                                        },
+                                        .backgroundColor = c_col(dark ? 0x0F1218FFu : 0xFFFFFFFFu),
+                                        .cornerRadius = CLAY_CORNER_RADIUS(4),
+                                        .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->text_accent_blue) },
+                                        .clip = { .horizontal = true }
+                                    }) {
+                                        Clay_OnHover(on_click_repo_token_box, st);
+                                        if (tlen > 0) {
+                                            CLAY_TEXT(c_str(s_tok_masked), CLAY_TEXT_CONFIG({
+                                                .fontId = 2, .fontSize = 12, .textColor = c_col(pal->text_primary), .wrapMode = CLAY_TEXT_WRAP_NONE
+                                            }));
+                                        } else {
+                                            CLAY_TEXT(c_str(caret_on ? "| Paste or type token (Ctrl+V)..." : "  Paste or type token (Ctrl+V)..."), CLAY_TEXT_CONFIG({
+                                                .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_dim), .wrapMode = CLAY_TEXT_WRAP_NONE
+                                            }));
+                                        }
+                                    }
+                                    build_zc_btn("ZCRepoTokPaste", 0, "Paste", ZL_BTN_NEUTRAL, !busy,
+                                                 62.0f, 26.0f, false, 11, pal, dark, on_click_repo_paste, st);
+                                }
+                            }
+                        }
+
+                        CLAY(CLAY_ID("ZCRepoBtns"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8 }
+                        }) {
+                            build_zc_btn("ZCRepoPriBtn", 0,
+                                         busy ? "Working..." : (conn ? "Verify Access" : "Verify & Connect"),
+                                         ZL_BTN_PRIMARY_BLUE, !busy, 0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_repo_pri, st);
+                            build_zc_btn("ZCRepoSecBtn", 0,
+                                         busy ? "Wait..." : (conn ? "Disconnect" : "Open Token Page"),
+                                         conn ? ZL_BTN_DANGER : ZL_BTN_NEUTRAL, !busy, 0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_repo_sec, st);
+                            build_zc_btn("ZCRepoCloseBtn", 0, busy ? "Wait" : "Close", ZL_BTN_NEUTRAL, !busy,
+                                         82.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_repo_close, st);
+                        }
+                    } else if (st->modal == ZL_MODAL_UPDATES) {
+                        static char s_zl_hdr[128], s_zl_sub[256];
+                        static char s_zc_hdr[128], s_zc_sub[256];
+                        const ZlReleaseInfo *rl = &st->updates.launcher;
+                        const ZlReleaseInfo *rz = &st->updates.compleluxe;
+
+                        if (st->updates.checking) {
+                            snprintf(s_zl_hdr, sizeof(s_zl_hdr), "ZuLauncher (" ZL_VERSION_STR ") - Checking...");
+                            snprintf(s_zl_sub, sizeof(s_zl_sub), "Querying GitHub & GitLab Releases...");
+                            snprintf(s_zc_hdr, sizeof(s_zc_hdr), "ZuCompleluxe - Checking...");
+                            snprintf(s_zc_sub, sizeof(s_zc_sub), "Checking Full / Lite installed edition...");
+                        } else {
+                            if (rl->update_available) {
+                                snprintf(s_zl_hdr, sizeof(s_zl_hdr), "ZuLauncher: Update Available (%s -> %s)", ZL_VERSION_STR, rl->tag);
+                                snprintf(s_zl_sub, sizeof(s_zl_sub), "%s", rl->asset_name[0] ? rl->asset_name : "Ready to self-update.");
+                            } else if (rl->has_release) {
+                                snprintf(s_zl_hdr, sizeof(s_zl_hdr), "ZuLauncher: Up to date (%s)", ZL_VERSION_STR);
+                                snprintf(s_zl_sub, sizeof(s_zl_sub), "Latest release: %s", rl->tag);
+                            } else {
+                                snprintf(s_zl_hdr, sizeof(s_zl_hdr), "ZuLauncher (%s)", ZL_VERSION_STR);
+                                snprintf(s_zl_sub, sizeof(s_zl_sub), "%s", rl->err[0] ? rl->err : "No release published yet.");
+                            }
+
+                            const char *ed_lbl = st->updates.installed_zc_is_lite ? "ZuCompleluxe Lite" : "ZuCompleluxe";
+                            if (!st->updates.installed_zc_valid) {
+                                snprintf(s_zc_hdr, sizeof(s_zc_hdr), "ZuCompleluxe: Not installed in extras/");
+                                snprintf(s_zc_sub, sizeof(s_zc_sub), "%s",
+                                         rz->has_release ? rz->tag : (rz->auth_required ? "Connect GitHub/GitLab for Full, or install Lite." : (rz->err[0] ? rz->err : "Install via Setup & Management.")));
+                            } else if (rz->update_available) {
+                                snprintf(s_zc_hdr, sizeof(s_zc_hdr), "%s: Update Available (%s -> %s)",
+                                         ed_lbl, st->updates.installed_zc_tag[0] ? st->updates.installed_zc_tag : "installed", rz->tag);
+                                snprintf(s_zc_sub, sizeof(s_zc_sub), "%s", rz->asset_name[0] ? rz->asset_name : "Ready to update in extras/.");
+                            } else if (rz->has_release) {
+                                snprintf(s_zc_hdr, sizeof(s_zc_hdr), "%s: Up to date (%s)", ed_lbl, rz->tag);
+                                snprintf(s_zc_sub, sizeof(s_zc_sub), "Patch & Full/Patch-Only layers in extras/ match latest.");
+                            } else {
+                                snprintf(s_zc_hdr, sizeof(s_zc_hdr), "%s", ed_lbl);
+                                snprintf(s_zc_sub, sizeof(s_zc_sub), "%s", rz->err[0] ? rz->err : "Could not check latest release.");
+                            }
+                        }
+
+                        CLAY_TEXT(CLAY_STRING("Software Updates (ZuLauncher & ZuCompleluxe)"), CLAY_TEXT_CONFIG({
+                            .fontId = 4, .fontSize = 16, .textColor = c_col(pal->text_accent_blue)
+                        }));
+                        CLAY(CLAY_ID("ModalSepUpd"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+                            .backgroundColor = c_col(pal->card_border)
+                        }) {}
+
+                        /* Card 1: ZuLauncher */
+                        CLAY(CLAY_ID("ZLUpdCard1"), {
+                            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 12, 12, 9, 9 }, .childGap = 4 },
+                            .backgroundColor = c_col(pal->pane_bg), .cornerRadius = CLAY_CORNER_RADIUS(6),
+                            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(inset_bd) }
+                        }) {
+                            CLAY_TEXT(c_str(s_zl_hdr), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 13,
+                                .textColor = c_col(rl->update_available ? pal->text_accent_green : pal->text_primary)
+                            }));
+                            CLAY_TEXT(c_str(s_zl_sub), CLAY_TEXT_CONFIG({
+                                .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary)
+                            }));
+                        }
+
+                        /* Card 2: ZuCompleluxe */
+                        CLAY(CLAY_ID("ZLUpdCard2"), {
+                            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 12, 12, 9, 9 }, .childGap = 4 },
+                            .backgroundColor = c_col(pal->pane_bg), .cornerRadius = CLAY_CORNER_RADIUS(6),
+                            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(inset_bd) }
+                        }) {
+                            CLAY_TEXT(c_str(s_zc_hdr), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 13,
+                                .textColor = c_col(rz->update_available ? pal->text_accent_green : (rz->auth_required ? pal->text_accent_amber : pal->text_primary))
+                            }));
+                            CLAY_TEXT(c_str(s_zc_sub), CLAY_TEXT_CONFIG({
+                                .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary)
+                            }));
+                        }
+
+                        bool can_u_zl = !st->updates.checking && rl->update_available && rl->browser_url[0];
+                        bool can_u_zc = !st->updates.checking && rz->update_available && rz->browser_url[0] &&
+                                        (st->report.state == ZL_STATE_VANILLA) && st->updates.installed_zc_valid;
+                        bool need_auth = !st->updates.checking && rz->auth_required;
+
+                        if (need_auth) {
+                            CLAY(CLAY_ID("ZLUpdAuthRow"), {
+                                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26) }, .childGap = 8 }
+                            }) {
+                                build_zc_btn("UpdConnGH", 0, "Connect GitHub...", ZL_BTN_PRIMARY_BLUE, true, 0.0f, 26.0f, true, 11, pal, dark, on_click_open_github, st);
+                                build_zc_btn("UpdConnGL", 0, "Connect GitLab...", ZL_BTN_NEUTRAL, true, 0.0f, 26.0f, true, 11, pal, dark, on_click_open_gitlab, st);
+                            }
+                        }
+
+                        CLAY(CLAY_ID("ZLUpdActRow"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 6 }
+                        }) {
+                            if (can_u_zl && can_u_zc) {
+                                build_zc_btn("BtnUpdAll", 0, "Update Both", ZL_BTN_PRIMARY_GREEN, true, 0.0f, ZL_UI_MODAL_BTN_H, true, 11, pal, dark, on_click_upd_all, st);
+                            } else if (can_u_zc) {
+                                build_zc_btn("BtnUpdZC", 0, "Update ZuCompleluxe", ZL_BTN_PRIMARY_GREEN, true, 0.0f, ZL_UI_MODAL_BTN_H, true, 11, pal, dark, on_click_upd_zc, st);
+                            } else if (can_u_zl) {
+                                build_zc_btn("BtnUpdZL", 0, "Update ZuLauncher", ZL_BTN_PRIMARY_GREEN, true, 0.0f, ZL_UI_MODAL_BTN_H, true, 11, pal, dark, on_click_upd_launcher, st);
+                            }
+                            build_zc_btn("BtnUpdChk", 0, st->updates.checking ? "Checking..." : "Check Again",
+                                         ZL_BTN_NEUTRAL, !st->updates.checking, 0.0f, ZL_UI_MODAL_BTN_H, true, 11, pal, dark, on_click_upd_check_again, st);
+                            build_zc_btn("BtnUpdRel", 0, "Open Releases", ZL_BTN_NEUTRAL, true, 108.0f, ZL_UI_MODAL_BTN_H, false, 11, pal, dark, on_click_upd_releases, st);
+                            build_zc_btn("BtnUpdClose", 0, "Close", ZL_BTN_NEUTRAL, true, 72.0f, ZL_UI_MODAL_BTN_H, false, 11, pal, dark, on_click_close_modal, st);
+                        }
+                    } else if (st->modal == ZL_MODAL_ZUPATHER) {
+                        static char s_zp_hdr[160], s_zp_sub[256];
+                        if (st->zupather.checking) {
+                            snprintf(s_zp_hdr, sizeof(s_zp_hdr), "Checking ZuPather releases...");
+                            snprintf(s_zp_sub, sizeof(s_zp_sub), "Target folder: %s/", ZL_TOOLS_ZUPATHER_REL);
+                        } else if (st->zupather.release.has_release) {
+                            snprintf(s_zp_hdr, sizeof(s_zp_hdr), "Latest: %s (%s)",
+                                     st->zupather.release.tag,
+                                     st->zupather.release.asset_name[0] ? st->zupather.release.asset_name : "Release package");
+                            snprintf(s_zp_sub, sizeof(s_zp_sub),
+                                     st->zupather.installed_locally
+                                     ? "Installed locally in extras/tools/ZuPather/ (%s)."
+                                     : "Downloads & extracts standalone ZuPather into extras/tools/ZuPather/.",
+                                     st->zupather.installed_tag[0] ? st->zupather.installed_tag : "ready");
+                        } else {
+                            snprintf(s_zp_hdr, sizeof(s_zp_hdr), "ZuPather - Vector Path & Level Composer");
+                            snprintf(s_zp_sub, sizeof(s_zp_sub), "%s",
+                                     st->zupather.release.err[0] ? st->zupather.release.err : "Ready to download from GitHub / GitLab.");
+                        }
+
+                        CLAY_TEXT(CLAY_STRING("ZuPather - Path Editor & Asset Composer"), CLAY_TEXT_CONFIG({
+                            .fontId = 4, .fontSize = 16, .textColor = c_col(pal->text_accent_blue)
+                        }));
+                        CLAY(CLAY_ID("ModalSepZP"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+                            .backgroundColor = c_col(pal->card_border)
+                        }) {}
+
+                        CLAY(CLAY_ID("ZLZPCard"), {
+                            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 12, 12, 10, 10 }, .childGap = 6 },
+                            .backgroundColor = c_col(pal->pane_bg), .cornerRadius = CLAY_CORNER_RADIUS(6),
+                            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(inset_bd) }
+                        }) {
+                            CLAY_TEXT(c_str(s_zp_hdr), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 13,
+                                .textColor = c_col(st->zupather.installed_locally ? pal->text_accent_green : pal->text_primary)
+                            }));
+                            CLAY_TEXT(c_str(s_zp_sub), CLAY_TEXT_CONFIG({
+                                .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary)
+                            }));
+                        }
+
+                        CLAY(CLAY_ID("ZLZPBtns"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8 }
+                        }) {
+                            bool can_dl_zp = !st->zupather.checking && st->zupather.release.browser_url[0] && st->game_root[0];
+                            build_zc_btn("BtnZPDl", 0, st->zupather.installed_locally ? "Reinstall / Update" : "Download & Install",
+                                         ZL_BTN_PRIMARY_BLUE, can_dl_zp, 0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_zp_dl, st);
+                            build_zc_btn("BtnZPLaunch", 0, "Launch ZuPather", ZL_BTN_PRIMARY_GREEN,
+                                         st->zupather.installed_locally, 0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_zp_launch, st);
+                            build_zc_btn("BtnZPRel", 0, "Releases", ZL_BTN_NEUTRAL, true, 84.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_zp_rel, st);
+                            build_zc_btn("BtnZPClose", 0, "Close", ZL_BTN_NEUTRAL, true, 72.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
+                        }
+                    } else if (st->modal == ZL_MODAL_PREFERENCES) {
+                        CLAY_TEXT(CLAY_STRING("Preferences"), CLAY_TEXT_CONFIG({
+                            .fontId = 4, .fontSize = 16, .textColor = c_col(pal->text_accent_blue)
+                        }));
+                        CLAY(CLAY_ID("ModalSepPref"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+                            .backgroundColor = c_col(pal->card_border)
+                        }) {}
+                        CLAY(CLAY_ID("ZLPrefBox"), {
+                            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 12, 12, 10, 10 }, .childGap = 8 },
+                            .backgroundColor = c_col(pal->pane_bg), .cornerRadius = CLAY_CORNER_RADIUS(6),
+                            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(inset_bd) }
+                        }) {
+                            CLAY(CLAY_ID("PrefRowTheme"), {
+                                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                            }) {
+                                CLAY(CLAY_ID("PrefLblTh"), { .layout = { .sizing = { CLAY_SIZING_FIXED(100), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+                                    CLAY_TEXT(CLAY_STRING("Theme:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary) }));
+                                }
+                                build_zc_btn("PrefThDark", 0, "Dark Mode", dark ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL, true, 0.0f, 24.0f, true, 11, pal, dark, on_click_theme_dark, st);
+                                build_zc_btn("PrefThLight", 0, "Light Mode", !dark ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL, true, 0.0f, 24.0f, true, 11, pal, dark, on_click_theme_light, st);
+                            }
+                            CLAY(CLAY_ID("PrefRowAuto"), {
+                                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                            }) {
+                                CLAY(CLAY_ID("PrefLblAuto"), { .layout = { .sizing = { CLAY_SIZING_FIXED(100), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+                                    CLAY_TEXT(CLAY_STRING("Auto-Update:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary) }));
+                                }
+                                build_zc_btn("PrefUpd0", 0, "Off", st->cfg.auto_update_mode == 0 ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL, true, 0.0f, 24.0f, true, 11, pal, dark, on_click_auto_upd_0, st);
+                                build_zc_btn("PrefUpd1", 0, "Always Ask", st->cfg.auto_update_mode == 1 ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL, true, 0.0f, 24.0f, true, 11, pal, dark, on_click_auto_upd_1, st);
+                                build_zc_btn("PrefUpd2", 0, "Automatic", st->cfg.auto_update_mode == 2 ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL, true, 0.0f, 24.0f, true, 11, pal, dark, on_click_auto_upd_2, st);
+                            }
+                            CLAY(CLAY_ID("PrefRowAuth"), {
+                                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                            }) {
+                                CLAY(CLAY_ID("PrefLblAuth"), { .layout = { .sizing = { CLAY_SIZING_FIXED(100), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+                                    CLAY_TEXT(CLAY_STRING("Repo Sessions:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary) }));
+                                }
+                                build_zc_btn("PrefGHBtn", 0, st->auth.gh_connected ? "GitHub Connected" : "Connect GitHub...",
+                                             st->auth.gh_connected ? ZL_BTN_PRIMARY_GREEN : ZL_BTN_NEUTRAL, true, 0.0f, 24.0f, true, 11, pal, dark, on_click_open_github, st);
+                                build_zc_btn("PrefGLBtn", 0, st->auth.gl_connected ? "GitLab Connected" : "Connect GitLab...",
+                                             st->auth.gl_connected ? ZL_BTN_PRIMARY_GREEN : ZL_BTN_NEUTRAL, true, 0.0f, 24.0f, true, 11, pal, dark, on_click_open_gitlab, st);
+                            }
+                            render_checkbox_row("PrefChkUD", "PrefChkUDBox", "Share Vanilla userdata/ across Mod & Patch profiles",
+                                                st->cfg.share_vanilla_userdata, !st->busy, 26.0f, pal, dark, on_click_toggle_share_ud, st);
+                            if (st->report.has_zumatest_log) {
+                                render_checkbox_row("PrefChkZTL", "PrefChkZTLBox", "Enable zumatest.log Developer Mode during launch",
+                                                    st->cfg.use_zumatest_log, !st->busy, 26.0f, pal, dark, on_click_toggle_zumatest_log, st);
+                            }
+                        }
+                        CLAY(CLAY_ID("PrefFoot"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8 }
+                        }) {
+                            CLAY(CLAY_ID("PrefSp"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
+                            build_zc_btn("BtnPrefClose", 0, "Close", ZL_BTN_PRIMARY_BLUE, true, 88.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
+                        }
+                    } else if (st->modal == ZL_MODAL_SHORTCUTS) {
+                        CLAY_TEXT(CLAY_STRING("Keyboard Shortcuts"), CLAY_TEXT_CONFIG({
+                            .fontId = 4, .fontSize = 16, .textColor = c_col(pal->text_accent_blue)
+                        }));
+                        CLAY(CLAY_ID("ModalSepKeys"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+                            .backgroundColor = c_col(pal->card_border)
+                        }) {}
+                        CLAY(CLAY_ID("ZLKeysBox"), {
+                            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 12, 12, 10, 10 }, .childGap = 6 },
+                            .backgroundColor = c_col(pal->pane_bg), .cornerRadius = CLAY_CORNER_RADIUS(6),
+                            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(inset_bd) }
+                        }) {
+                            static const char *const k0_l[5] = { "Select Game Folder...", "Separate / Clean Root", "Install ZuCompleluxe...", "Install Mod / Patch...", "Launch Zuma" };
+                            static const char *const k0_r[5] = { "Ctrl+O", "Ctrl+S", "Ctrl+I", "Ctrl+M", "Ctrl+L" };
+                            static const char *const k1_l[4] = { "Toggle Dark / Light Theme", "Rescan Game & Extras", "Preferences...", "Close Modal / Menu" };
+                            static const char *const k1_r[4] = { "Ctrl+T", "F5", "Ctrl+,", "Esc" };
+                            int cnt = (st->shortcuts_page == 0) ? 5 : 4;
+                            for (int ki = 0; ki < cnt; ++ki) {
+                                CLAY(CLAY_IDI("KeyRow", (uint32_t)ki), {
+                                    .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(22) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                                }) {
+                                    CLAY(CLAY_IDI("KeyL", (uint32_t)ki), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+                                        CLAY_TEXT(c_str(st->shortcuts_page == 0 ? k0_l[ki] : k1_l[ki]), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_primary) }));
+                                    }
+                                    CLAY_TEXT(c_str(st->shortcuts_page == 0 ? k0_r[ki] : k1_r[ki]), CLAY_TEXT_CONFIG({ .fontId = 3, .fontSize = 12, .textColor = c_col(pal->text_accent_blue) }));
+                                }
+                            }
+                        }
+                        CLAY(CLAY_ID("KeysFoot"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8 }
+                        }) {
+                            build_zc_btn("BtnKeyPrev", 0, "< Prev", ZL_BTN_NEUTRAL, st->shortcuts_page > 0, 76.0f, ZL_UI_MODAL_BTN_H, false, 11, pal, dark, on_click_sc_prev, st);
+                            build_zc_btn("BtnKeyNext", 0, "Next >", ZL_BTN_NEUTRAL, st->shortcuts_page < 1, 76.0f, ZL_UI_MODAL_BTN_H, false, 11, pal, dark, on_click_sc_next, st);
+                            CLAY(CLAY_ID("KeySp"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
+                            build_zc_btn("BtnKeyClose", 0, "Close", ZL_BTN_PRIMARY_BLUE, true, 82.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
+                        }
+                    } else if (st->modal == ZL_MODAL_COFFEE) {
+                        CLAY_TEXT(CLAY_STRING("Buy Me a Coffee"), CLAY_TEXT_CONFIG({
+                            .fontId = 4, .fontSize = 16, .textColor = c_col(pal->text_accent_blue)
+                        }));
+                        CLAY(CLAY_ID("ModalSepCof"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+                            .backgroundColor = c_col(pal->card_border)
+                        }) {}
+                        CLAY_TEXT(CLAY_STRING("Support ongoing ZuLauncher, ZuCompleluxe, and ZuPather cross-platform development!"),
+                                  CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary) }));
+                        CLAY(CLAY_ID("CofBtns"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8 }
+                        }) {
+                            build_zc_btn("BtnCofOpen", 0, "Open Ko-fi Support Page", ZL_BTN_AMBER, true, 0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_open_kofi, st);
+                            build_zc_btn("BtnCofClose", 0, "Close", ZL_BTN_NEUTRAL, true, 82.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
                         }
                     } else if (st->modal == ZL_MODAL_PROGRESS) {
                         CLAY_TEXT(c_str(st->busy_title[0] ? st->busy_title : "Working..."), CLAY_TEXT_CONFIG({
@@ -2032,12 +2899,20 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                 .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary)
                             }));
                         }
+                        CLAY(CLAY_ID("AboutLinksRow"), {
+                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26) }, .childGap = 8 }
+                        }) {
+                            build_zc_btn("AbtUpdBtn", 0, "Check Updates...", ZL_BTN_PRIMARY_BLUE, true, 0.0f, 26.0f, true, 11, pal, dark, on_click_open_updates, st);
+                            build_zc_btn("AbtWebZC", 0, "ZuCompleluxe Web", ZL_BTN_NEUTRAL, true, 0.0f, 26.0f, true, 11, pal, dark, on_click_open_web_zc, st);
+                            build_zc_btn("AbtWebZP", 0, "ZuPather Web", ZL_BTN_NEUTRAL, true, 0.0f, 26.0f, true, 11, pal, dark, on_click_open_web_zp, st);
+                        }
                         CLAY(CLAY_ID("AboutFootRow"), {
                             .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8 }
                         }) {
+                            build_zc_btn("AbtCofBtn", 0, "Buy Me a Coffee", ZL_BTN_AMBER, true, 128.0f, ZL_UI_MODAL_BTN_H, false, 11, pal, dark, on_click_open_kofi, st);
                             CLAY(CLAY_ID("AboutFootSp"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
                             build_zc_btn("BtnAboutOk", 0, "Close", ZL_BTN_NEUTRAL, true,
-                                         96.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
+                                         88.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
                         }
                     }
                 }

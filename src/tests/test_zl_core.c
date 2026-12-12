@@ -4,7 +4,9 @@
 #include "zl_fs.h"
 #include "zl_migrator.h"
 #include "zl_mod_installer.h"
+#include "zl_repo_auth.h"
 #include "zl_stage_win.h"
+#include "zl_updater.h"
 #include "zl_validator.h"
 #include "zl_version.h"
 #include "zl_zc_installer.h"
@@ -424,7 +426,7 @@ int main(void) {
     }
 
     char stray_bs[ZL_PATH_MAX];
-    zl_path_join(stray_bs, sizeof(stray_bs), res_dir, "blackswirley/test.txt");
+    zl_path_join(stray_bs, sizeof(stray_bs), res_dir, "blackswirley/blackswirley.dat");
     assert(zl_write_bytes(stray_bs, "x", 1));
     zl_validate_zuma_dir(res_dir, &vr);
     assert(vr.state == ZL_STATE_RESIDUAL_DIRTY);
@@ -433,6 +435,132 @@ int main(void) {
     assert(!zl_dir_exists(stray_bs));
     zl_validate_zuma_dir(res_dir, &vr);
     assert(vr.state == ZL_STATE_VANILLA);
+
+    /* Safe residual preservation: AppImage/APK port files, zumatest.log, crash.txt, random user notes */
+    const char *keep_files[] = {
+        "Zuma Deluxe.AppImage", ".zc_linux_appimage", "zuma_icon.png",
+        "crash.txt", "zumatest.log", "my_notes.txt"
+    };
+    for (size_t i = 0; i < sizeof(keep_files) / sizeof(keep_files[0]); i++) {
+        char kp[ZL_PATH_MAX];
+        zl_path_join(kp, sizeof(kp), res_dir, keep_files[i]);
+        assert(zl_write_bytes(kp, "keep", 4));
+    }
+    zl_validate_zuma_dir(res_dir, &vr);
+    assert(vr.state == ZL_STATE_VANILLA);
+    assert(vr.has_zumatest_log == true);
+    /* Already Vanilla Ready: migrator refuses as no-op and preserves all 6 safe/port/user files */
+    assert(!zl_migrate_root_to_extras(res_dir, "ZuCompleluxe", "Zuma Compleluxe", log_cb, NULL));
+    for (size_t i = 0; i < sizeof(keep_files) / sizeof(keep_files[0]); i++) {
+        char kp[ZL_PATH_MAX];
+        zl_path_join(kp, sizeof(kp), res_dir, keep_files[i]);
+        assert(zl_file_exists(kp));
+    }
+    /* When real stray blackswirley/ IS present too, cleanup removes blackswirley/ but still keeps all 6 files */
+    zl_path_join(stray_bs, sizeof(stray_bs), res_dir, "blackswirley/blackswirley.dat");
+    assert(zl_write_bytes(stray_bs, "x", 1));
+    assert(zl_migrate_root_to_extras(res_dir, "ZuCompleluxe", "Zuma Compleluxe", log_cb, NULL));
+    {
+        char bs_dir[ZL_PATH_MAX];
+        zl_path_join(bs_dir, sizeof(bs_dir), res_dir, "blackswirley");
+        assert(!zl_dir_exists(bs_dir));
+    }
+    for (size_t i = 0; i < sizeof(keep_files) / sizeof(keep_files[0]); i++) {
+        char kp[ZL_PATH_MAX];
+        zl_path_join(kp, sizeof(kp), res_dir, keep_files[i]);
+        assert(zl_file_exists(kp));
+    }
+    zl_validate_zuma_dir(res_dir, &vr);
+    assert(vr.state == ZL_STATE_VANILLA);
+    assert(vr.has_zumatest_log == true);
+
+    /* Staging with use_zumatest_log == false suppresses runtime_dir/zumatest.log while preserving root */
+    {
+        ZlConfig cfg_zt;
+        zl_config_defaults(&cfg_zt);
+        cfg_zt.use_zumatest_log = false;
+        ZlLaunchPlan plan_zt;
+        assert(zl_prepare_launch_plan(res_dir, &vr, &cfg_zt, &plan_zt, log_cb, NULL));
+        char rt_zt[ZL_PATH_MAX], root_zt[ZL_PATH_MAX];
+        zl_path_join(rt_zt, sizeof(rt_zt), plan_zt.runtime_dir, "zumatest.log");
+        zl_path_join(root_zt, sizeof(root_zt), res_dir, "zumatest.log");
+        assert(!zl_file_exists(rt_zt));
+        assert(zl_file_exists(root_zt));
+    }
+
+    /* Semver comparison */
+    assert(zl_compare_semver("v0.8.1", "v0.8.0.2") > 0);
+    assert(zl_compare_semver("0.8.2", "v0.8.1") > 0);
+    assert(zl_compare_semver("v0.1", "v0.1.0") == 0);
+    assert(zl_compare_semver("v0.7.4", "v0.8") < 0);
+
+    /* Repo auth save / load / disconnect */
+    {
+        char auth_dir[ZL_PATH_MAX];
+        zl_path_join(auth_dir, sizeof(auth_dir), root_tmp, "auth_conf");
+        ZlRepoAuth auth;
+        zl_repo_auth_init(&auth, auth_dir);
+        assert(!auth.gh_connected && !auth.gl_connected);
+        snprintf(auth.gh_token, sizeof(auth.gh_token), "ghp_test123456");
+        snprintf(auth.gh_user, sizeof(auth.gh_user), "tester");
+        auth.gh_connected = true;
+        snprintf(auth.gl_token, sizeof(auth.gl_token), "glpat_abcdef");
+        snprintf(auth.gl_user, sizeof(auth.gl_user), "gl_tester");
+        auth.gl_connected = true;
+        assert(zl_repo_auth_save(&auth));
+
+        ZlRepoAuth auth2;
+        zl_repo_auth_init(&auth2, auth_dir);
+        assert(auth2.gh_connected && strcmp(auth2.gh_token, "ghp_test123456") == 0);
+        assert(auth2.gl_connected && strcmp(auth2.gl_token, "glpat_abcdef") == 0);
+        zl_repo_auth_disconnect(&auth2, ZL_PROV_GITHUB);
+        assert(!auth2.gh_connected && auth2.gl_connected);
+    }
+
+    /* Nested uploader object + api_asset_url JSON release parser */
+    {
+        const char *gh_json =
+            "{"
+            "  \"tag_name\": \"v0.8.1\","
+            "  \"html_url\": \"https://github.com/rizkybayuu/ZuCompleluxe/releases/tag/v0.8.1\","
+            "  \"assets\": ["
+            "    {"
+            "      \"id\": 999,"
+            "      \"url\": \"https://api.github.com/repos/rizkybayuu/ZuCompleluxe/releases/assets/999\","
+            "      \"name\": \"ZuCompleluxe-lite-v0.8.1-linux-x86_64-64bit.tar.gz\","
+            "      \"uploader\": { \"login\": \"rizkybayuu\", \"id\": 1 },"
+            "      \"browser_download_url\": \"https://github.com/rizkybayuu/ZuCompleluxe/releases/download/v0.8.1/ZuCompleluxe-lite-v0.8.1-linux-x86_64-64bit.tar.gz\""
+            "    },"
+            "    {"
+            "      \"id\": 1001,"
+            "      \"url\": \"https://api.github.com/repos/rizkybayuu/ZuCompleluxe/releases/assets/1001\","
+            "      \"name\": \"ZuCompleluxe-lite-v0.8.1-windows-x86-32bit.zip\","
+            "      \"uploader\": { \"login\": \"rizkybayuu\", \"id\": 1 },"
+            "      \"browser_download_url\": \"https://github.com/rizkybayuu/ZuCompleluxe/releases/download/v0.8.1/ZuCompleluxe-lite-v0.8.1-windows-x86-32bit.zip\""
+            "    }"
+            "  ]"
+            "}";
+        ZlReleaseInfo ri;
+        assert(zl_parse_release_json(gh_json, ZL_PROV_GITHUB, ZL_APP_ZUCOMPLELUXE, true,
+                                     ZL_TARGET_OS_WINDOWS, true, &ri));
+        assert(strcmp(ri.tag, "v0.8.1") == 0);
+        assert(strstr(ri.asset_name, "windows-x86-32bit.zip") != NULL);
+        assert(strstr(ri.api_asset_url, "/releases/assets/1001") != NULL);
+        assert(strstr(ri.browser_url, "ZuCompleluxe-lite-v0.8.1-windows-x86-32bit.zip") != NULL);
+    }
+
+    /* .zl_zc_meta.ini write/read */
+    {
+        assert(zl_zc_write_installed_meta(res_dir, "ZuCompleluxe", true, "v0.8.1", true,
+                                          1200, 675, true, "GitHub"));
+        bool present = false, is_lite = false, full_game = false, off_sp = false;
+        char tag[64] = {0};
+        int w = 0, h = 0;
+        assert(zl_zc_read_installed_meta(res_dir, &present, &is_lite, tag, sizeof(tag),
+                                         &full_game, &w, &h, &off_sp));
+        assert(present && is_lite && full_game && off_sp);
+        assert(strcmp(tag, "v0.8.1") == 0 && w == 1200 && h == 675);
+    }
 
     const char *real_exe_zip = "/run/media/rizkybayuu_/RizkybySSD/RizkybyDATA/Games/Zuma Compleluxe/ZuCompleluxe/ZuCompleluxe-v0.8.1-windows.zip";
     if (zl_file_exists(real_exe_zip)) {
@@ -458,7 +586,9 @@ int main(void) {
         assert(zl_file_exists(del_p));
         zl_path_join(del_p, sizeof(del_p), out_assets, "patch-only/properties/layout.xml");
         assert(zl_file_exists(del_p));
-        printf("[TEST 8b] ZuCompleluxe-lite.exe ZCZL .zdll + RCDATA unpacked cleanly!\n");
+        zl_path_join(del_p, sizeof(del_p), out_assets, "full-game/levels/levels.xml");
+        assert(zl_file_exists(del_p));
+        printf("[TEST 8b] ZuCompleluxe-lite.exe ZCZL .zdll + RCDATA (Full-Game + Patch-Only) unpacked cleanly!\n");
     }
 
     zl_rm_tree(root_tmp);

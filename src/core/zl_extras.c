@@ -149,7 +149,9 @@ void zl_config_defaults(ZlConfig *cfg) {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));
     cfg->share_vanilla_userdata = false;
+    cfg->use_zumatest_log = true;
     cfg->theme = 0;
+    cfg->auto_update_mode = 1;
 }
 
 static void trim_crlf(char *s) {
@@ -184,8 +186,13 @@ bool zl_config_load(const char *game_root, ZlConfig *cfg) {
             snprintf(cfg->selected_patch, sizeof(cfg->selected_patch), "%s", v);
         } else if (strcmp(k, "ShareVanillaUserdata") == 0) {
             cfg->share_vanilla_userdata = (atoi(v) != 0);
+        } else if (strcmp(k, "UseZumaTestLog") == 0) {
+            cfg->use_zumatest_log = (atoi(v) != 0);
         } else if (strcmp(k, "Theme") == 0) {
             cfg->theme = atoi(v);
+        } else if (strcmp(k, "AutoUpdateMode") == 0) {
+            int m = atoi(v);
+            cfg->auto_update_mode = (m >= 0 && m <= 2) ? m : 1;
         } else if (strcmp(k, "LastGameDir") == 0 && v[0]) {
             snprintf(cfg->last_game_dir, sizeof(cfg->last_game_dir), "%s", v);
         }
@@ -209,12 +216,16 @@ bool zl_config_save(const char *game_root, const ZlConfig *cfg) {
         "SelectedMod=%s\n"
         "SelectedPatch=%s\n"
         "ShareVanillaUserdata=%d\n"
+        "UseZumaTestLog=%d\n"
         "Theme=%d\n"
+        "AutoUpdateMode=%d\n"
         "LastGameDir=%s\n",
         cfg->selected_mod,
         cfg->selected_patch,
         cfg->share_vanilla_userdata ? 1 : 0,
+        cfg->use_zumatest_log ? 1 : 0,
         cfg->theme,
+        cfg->auto_update_mode,
         cfg->last_game_dir[0] ? cfg->last_game_dir : game_root
     );
     fclose(fp);

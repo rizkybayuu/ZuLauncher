@@ -11,8 +11,10 @@
 #include "../core/zl_fs.h"
 #include "../core/zl_migrator.h"
 #include "../core/zl_mod_installer.h"
+#include "../core/zl_repo_auth.h"
 #include "../core/zl_stage_win.h"
 #include "../core/zl_ui_state.h"
+#include "../core/zl_updater.h"
 #include "../core/zl_validator.h"
 #include "../core/zl_version.h"
 #include "../core/zl_zc_installer.h"
@@ -32,6 +34,7 @@
 
 #define WM_ZL_WORKER_DONE (WM_APP + 1)
 #define WM_ZL_LOG_MSG     (WM_APP + 2)
+#define WM_ZL_ASYNC_DONE  (WM_APP + 3)
 
 #define ZL_CLIP_STACK_MAX 16
 
@@ -53,6 +56,8 @@ typedef struct {
     float     wheel_dy;
     bool      dirty;
     HANDLE    worker_thread;
+    char      self_path[MAX_PATH];
+    bool      should_exit_after_worker;
 } ZlWinApp;
 
 static ZlWinApp g_app;
@@ -415,12 +420,68 @@ typedef enum {
     WORK_NONE = 0,
     WORK_SETUP_SEPARATE,
     WORK_INSTALL_ZC,
-    WORK_LAUNCH_GAME
+    WORK_LAUNCH_GAME,
+    WORK_UPD_LAUNCHER,
+    WORK_UPD_ZC,
+    WORK_UPD_ALL,
+    WORK_DL_ZUPATHER
 } ZlWorkKind;
+
+typedef enum {
+    ASYNC_VERIFY_AUTH = 1,
+    ASYNC_CHECK_UPDATES = 2,
+    ASYNC_CHECK_ZUPATHER = 3
+} ZlAsyncKind;
+
+typedef struct {
+    int  kind;
+    int  prov;
+    bool ok;
+    char status[160];
+    char detail[256];
+    ZlRepoAuth          auth_copy;
+    ZlUpdateCheckResult upd_copy;
+    ZlZuPatherInfo      zp_copy;
+} ZlWinAsyncResult;
+
+static DWORD WINAPI async_task_proc(LPVOID param) {
+    ZlWinAsyncResult *res = (ZlWinAsyncResult *)param;
+    if (!res) return 0;
+    const ZlHttpTransport *http = zl_win_http_transport();
+    if (res->kind == ASYNC_VERIFY_AUTH) {
+        res->ok = zl_repo_auth_verify(&res->auth_copy, res->prov,
+                                      g_app.ui.repo_token_input[0] ? g_app.ui.repo_token_input : NULL,
+                                      http, res->status, sizeof(res->status), res->detail, sizeof(res->detail));
+    } else if (res->kind == ASYNC_CHECK_UPDATES) {
+        zl_check_all_updates(g_app.ui.game_root, &res->auth_copy, http, &res->upd_copy);
+        res->ok = true;
+    } else if (res->kind == ASYNC_CHECK_ZUPATHER) {
+        zl_check_zupather(g_app.ui.game_root, &res->auth_copy, http, &res->zp_copy);
+        res->ok = true;
+    }
+    if (g_app.hwnd) {
+        PostMessageA(g_app.hwnd, WM_ZL_ASYNC_DONE, 0, (LPARAM)res);
+    } else {
+        free(res);
+    }
+    return 0;
+}
+
+static void start_async_task(ZlAsyncKind kind, int prov) {
+    ZlWinAsyncResult *arg = (ZlWinAsyncResult *)calloc(1, sizeof(ZlWinAsyncResult));
+    if (!arg) return;
+    arg->kind = (int)kind;
+    arg->prov = prov;
+    arg->auth_copy = g_app.ui.auth;
+    HANDLE h = CreateThread(NULL, 0, async_task_proc, arg, 0, NULL);
+    if (h) CloseHandle(h);
+    else free(arg);
+}
 
 static DWORD WINAPI worker_proc(LPVOID param) {
     ZlWorkKind kind = (ZlWorkKind)(uintptr_t)param;
     bool ok = false;
+    g_app.should_exit_after_worker = false;
 
     if (kind == WORK_SETUP_SEPARATE) {
         ok = zl_migrate_root_to_extras(g_app.ui.game_root, "ZuCompleluxe", "Zuma Compleluxe", win_log_forward, NULL);
@@ -429,6 +490,8 @@ static DWORD WINAPI worker_proc(LPVOID param) {
             .http_get = zl_win_http_get,
             .http_download = zl_win_http_download,
             .run_patcher = win_run_zc_patcher,
+            .http = zl_win_http_transport(),
+            .auth = &g_app.ui.auth,
             .ctx = NULL
         };
         ok = zl_install_zucompleluxe(g_app.ui.game_root, &g_app.ui.zc_opts, &hooks, win_log_forward, NULL);
@@ -445,6 +508,41 @@ static DWORD WINAPI worker_proc(LPVOID param) {
             }
             zl_finish_launch_plan(&plan, win_log_forward, NULL);
         }
+    } else if (kind == WORK_UPD_LAUNCHER) {
+        bool exit_req = false;
+        ok = zl_apply_launcher_self_update(&g_app.ui.updates.launcher, &g_app.ui.auth,
+                                           zl_win_http_transport(), g_app.self_path,
+                                           win_log_forward, NULL, &exit_req);
+        g_app.should_exit_after_worker = exit_req;
+    } else if (kind == WORK_UPD_ZC) {
+        ZlZcPlatformHooks hooks = {
+            .http_get = zl_win_http_get,
+            .http_download = zl_win_http_download,
+            .run_patcher = win_run_zc_patcher,
+            .http = zl_win_http_transport(),
+            .auth = &g_app.ui.auth,
+            .ctx = NULL
+        };
+        ok = zl_apply_zucompleluxe_update(g_app.ui.game_root, &g_app.ui.updates, &g_app.ui.auth, &hooks, win_log_forward, NULL);
+    } else if (kind == WORK_UPD_ALL) {
+        ZlZcPlatformHooks hooks = {
+            .http_get = zl_win_http_get,
+            .http_download = zl_win_http_download,
+            .run_patcher = win_run_zc_patcher,
+            .http = zl_win_http_transport(),
+            .auth = &g_app.ui.auth,
+            .ctx = NULL
+        };
+        bool zc_ok = zl_apply_zucompleluxe_update(g_app.ui.game_root, &g_app.ui.updates, &g_app.ui.auth, &hooks, win_log_forward, NULL);
+        bool exit_req = false;
+        bool zl_ok = zl_apply_launcher_self_update(&g_app.ui.updates.launcher, &g_app.ui.auth,
+                                                   zl_win_http_transport(), g_app.self_path,
+                                                   win_log_forward, NULL, &exit_req);
+        g_app.should_exit_after_worker = exit_req;
+        ok = zc_ok && zl_ok;
+    } else if (kind == WORK_DL_ZUPATHER) {
+        ok = zl_download_zupather(g_app.ui.game_root, &g_app.ui.zupather, &g_app.ui.auth,
+                                  zl_win_http_transport(), win_log_forward, NULL);
     }
 
     if (g_app.hwnd) {
@@ -506,6 +604,65 @@ static void process_pending_ui_action(HWND hwnd) {
             break;
         case ZL_ACTION_TOGGLE_THEME:
             update_titlebar_theme(hwnd, g_app.ui.cfg.theme == 0);
+            break;
+        case ZL_ACTION_VERIFY_REPO_AUTH:
+            start_async_task(ASYNC_VERIFY_AUTH, g_app.ui.pending_prov);
+            break;
+        case ZL_ACTION_DISCONNECT_REPO:
+            zl_repo_auth_disconnect(&g_app.ui.auth, g_app.ui.pending_prov);
+            g_app.ui.repo_token_input[0] = '\0';
+            snprintf(g_app.ui.repo_status[g_app.ui.pending_prov], 160, "Not Connected");
+            snprintf(g_app.ui.repo_detail[g_app.ui.pending_prov], 256, "Disconnected. Enter a Personal Access Token to reconnect.");
+            break;
+        case ZL_ACTION_PASTE_TOKEN:
+            if (OpenClipboard(hwnd)) {
+                HANDLE hData = GetClipboardData(CF_TEXT);
+                if (hData) {
+                    const char *clip = (const char *)GlobalLock(hData);
+                    if (clip) {
+                        zl_ui_paste_token(&g_app.ui, clip);
+                        GlobalUnlock(hData);
+                    }
+                }
+                CloseClipboard();
+            }
+            break;
+        case ZL_ACTION_CHECK_UPDATES:
+            start_async_task(ASYNC_CHECK_UPDATES, 0);
+            break;
+        case ZL_ACTION_APPLY_LAUNCHER_UPDATE:
+            start_worker(WORK_UPD_LAUNCHER, "Updating ZuLauncher...");
+            break;
+        case ZL_ACTION_APPLY_ZC_UPDATE:
+            start_worker(WORK_UPD_ZC, "Updating ZuCompleluxe...");
+            break;
+        case ZL_ACTION_APPLY_ALL_UPDATES:
+            start_worker(WORK_UPD_ALL, "Updating ZuCompleluxe & ZuLauncher...");
+            break;
+        case ZL_ACTION_CHECK_ZUPATHER:
+            start_async_task(ASYNC_CHECK_ZUPATHER, 0);
+            break;
+        case ZL_ACTION_DOWNLOAD_ZUPATHER:
+            start_worker(WORK_DL_ZUPATHER, "Downloading ZuPather...");
+            break;
+        case ZL_ACTION_LAUNCH_ZUPATHER:
+            if (g_app.ui.zupather.installed_bin_path[0]) {
+                char zp_dir[ZL_PATH_MAX];
+                zl_path_dirname(g_app.ui.zupather.installed_bin_path, zp_dir, sizeof(zp_dir));
+                SHELLEXECUTEINFOA sei;
+                memset(&sei, 0, sizeof(sei));
+                sei.cbSize = sizeof(sei);
+                sei.lpVerb = "open";
+                sei.lpFile = g_app.ui.zupather.installed_bin_path;
+                sei.lpDirectory = zp_dir;
+                sei.nShow = SW_SHOWNORMAL;
+                ShellExecuteExA(&sei);
+            }
+            break;
+        case ZL_ACTION_OPEN_URL:
+            if (g_app.ui.pending_url[0]) {
+                ShellExecuteA(hwnd, "open", g_app.ui.pending_url, NULL, NULL, SW_SHOWNORMAL);
+            }
             break;
         case ZL_ACTION_EXIT:
             PostMessageA(hwnd, WM_CLOSE, 0, 0);
@@ -593,11 +750,66 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
+        case WM_CHAR: {
+            if (wParam >= 32 && wParam < 127) {
+                char buf[2] = { (char)wParam, '\0' };
+                zl_ui_on_text_input(&g_app.ui, buf);
+                g_app.dirty = true;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_KEYDOWN: {
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            int kc = 0;
+            if (wParam == VK_BACK) kc = 8;
+            else if (wParam == VK_RETURN) kc = 13;
+            else if (wParam == VK_ESCAPE) kc = 27;
+            else if (wParam == VK_F5) kc = 116;
+            else if (wParam == VK_OEM_COMMA) kc = ',';
+            else if (wParam >= 'A' && wParam <= 'Z') kc = (int)wParam;
+            if (kc) {
+                zl_ui_on_key(&g_app.ui, kc, ctrl);
+                process_pending_ui_action(hwnd);
+                g_app.dirty = true;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
         case WM_ZL_LOG_MSG: {
             char *s = (char *)lParam;
             if (s) {
                 zl_ui_push_log(&g_app.ui, s);
                 free(s);
+                g_app.dirty = true;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_ZL_ASYNC_DONE: {
+            ZlWinAsyncResult *res = (ZlWinAsyncResult *)lParam;
+            if (res) {
+                if (res->kind == ASYNC_VERIFY_AUTH) {
+                    int p = (res->prov == ZL_PROV_GITLAB) ? 1 : 0;
+                    g_app.ui.repo_busy[p] = false;
+                    if (res->ok) {
+                        g_app.ui.auth = res->auth_copy;
+                        g_app.ui.repo_token_input[0] = '\0';
+                        zl_ui_push_log(&g_app.ui, p == 1 ? "[AUTH] GitLab session verified." : "[AUTH] GitHub session verified.");
+                    }
+                    if (res->status[0]) snprintf(g_app.ui.repo_status[p], 160, "%s", res->status);
+                    if (res->detail[0]) snprintf(g_app.ui.repo_detail[p], 256, "%s", res->detail);
+                } else if (res->kind == ASYNC_CHECK_UPDATES) {
+                    g_app.ui.updates = res->upd_copy;
+                    g_app.ui.updates.checking = false;
+                    if (g_app.ui.updates.launcher.update_available || g_app.ui.updates.compleluxe.update_available) {
+                        zl_ui_push_log(&g_app.ui, "[UPDATE] Update available! Open Help -> Check for Updates...");
+                    }
+                } else if (res->kind == ASYNC_CHECK_ZUPATHER) {
+                    g_app.ui.zupather = res->zp_copy;
+                    g_app.ui.zupather.checking = false;
+                }
+                free(res);
                 g_app.dirty = true;
                 InvalidateRect(hwnd, NULL, FALSE);
             }
@@ -618,6 +830,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 zl_ui_push_log(&g_app.ui, ok ? "[DONE] ZuCompleluxe installed into extras/!" : "[FAIL] ZuCompleluxe install failed.");
             } else if (kind == WORK_LAUNCH_GAME) {
                 zl_ui_push_log(&g_app.ui, "[READY] Session ended.");
+            } else if (kind == WORK_UPD_LAUNCHER || kind == WORK_UPD_ALL) {
+                if (g_app.should_exit_after_worker) {
+                    PostMessageA(hwnd, WM_CLOSE, 0, 0);
+                    return 0;
+                }
+                zl_ui_push_log(&g_app.ui, ok ? "[DONE] Updates applied." : "[FAIL] Update failed.");
+            } else if (kind == WORK_UPD_ZC) {
+                zl_ui_push_log(&g_app.ui, ok ? "[DONE] ZuCompleluxe updated!" : "[FAIL] ZuCompleluxe update failed.");
+            } else if (kind == WORK_DL_ZUPATHER) {
+                zl_ui_push_log(&g_app.ui, ok ? "[DONE] ZuPather ready in extras/tools/ZuPather/." : "[FAIL] ZuPather download failed.");
             }
             g_app.dirty = true;
             InvalidateRect(hwnd, NULL, FALSE);
@@ -705,6 +927,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     /* Default initial dir: directory containing ZuLauncher.exe (unless --dir provided) */
     char self_path[MAX_PATH] = { 0 };
     GetModuleFileNameA(NULL, self_path, sizeof(self_path));
+    snprintf(g_app.self_path, sizeof(g_app.self_path), "%s", self_path);
+    zl_updater_cleanup_self_residuals(self_path);
     char self_dir[MAX_PATH] = { 0 };
     zl_path_dirname(self_path, self_dir, sizeof(self_dir));
 
@@ -769,6 +993,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     );
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
+
+    if (g_app.ui.cfg.auto_update_mode > 0) {
+        g_app.ui.updates.checking = true;
+        start_async_task(ASYNC_CHECK_UPDATES, 0);
+    }
 
     MSG msg;
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {

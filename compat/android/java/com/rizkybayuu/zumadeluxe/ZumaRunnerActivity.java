@@ -110,8 +110,9 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
     public static final String EXTRA_MODE          = "zc_mode";
     public static final String EXTRA_EDITION       = "zc_edition";
     public static final String EXTRA_MOD_DIR       = "zl_mod_dir";
-    public static final String EXTRA_PATCH_DIR     = "zl_patch_dir";
-    public static final String EXTRA_USERDATA_DIR  = "zl_userdata_dir";
+    public static final String EXTRA_PATCH_DIR        = "zl_patch_dir";
+    public static final String EXTRA_USERDATA_DIR     = "zl_userdata_dir";
+    public static final String EXTRA_NO_ZUMATEST_LOG  = "zl_no_zumatest_log";
 
     private static final class ModuleDep {
         final String filename;
@@ -1136,6 +1137,8 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             if (op != null) overlayPatchDir = op.trim();
             String ou = launchIntent.getStringExtra(EXTRA_USERDATA_DIR);
             if (ou != null) overlayUserdataDir = ou.trim();
+            boolean noZtl = launchIntent.getBooleanExtra(EXTRA_NO_ZUMATEST_LOG, false);
+            ZumaNativeBridge.nativeSetSuppressZumaTestLog(noZtl);
             ZumaNativeBridge.nativeSetOverlayLayers(overlayModDir, overlayPatchDir, overlayUserdataDir);
         }
         if (cfg.containsKey("game_dir") && !cfg.get("game_dir").isEmpty()) {

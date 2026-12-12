@@ -24,6 +24,8 @@ add_executable(ZuLauncher WIN32
     src/core/zl_mod_installer.c
     src/core/zl_stage_win.c
     src/core/zl_zc_installer.c
+    src/core/zl_repo_auth.c
+    src/core/zl_updater.c
     src/core/zl_ui_state.c
     src/win32/zl_win_http.c
     src/win32/zl_win_inproc_patch.c

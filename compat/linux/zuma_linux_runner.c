@@ -1141,6 +1141,8 @@ int main(int argc, char **argv) {
             disable_aot = 1;
         } else if (strcmp(a, "--skip-checker") == 0) {
             skip_checker = 1;
+        } else if (strcmp(a, "--no-zumatest-log") == 0) {
+            zc_vfs_set_suppress_zumatest_log(1);
         } else if (strcmp(a, "--headless-frames") == 0 && i + 1 < argc) {
             headless_frames = atoi(argv[++i]);
         } else if (strcmp(a, "--timeout") == 0 && i + 1 < argc) {

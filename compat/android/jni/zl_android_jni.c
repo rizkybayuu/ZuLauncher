@@ -5,7 +5,9 @@
 #include "zl_fs.h"
 #include "zl_migrator.h"
 #include "zl_mod_installer.h"
+#include "zl_repo_auth.h"
 #include "zl_ui_state.h"
+#include "zl_updater.h"
 #include "zl_validator.h"
 #include "zl_version.h"
 #include "zl_zc_installer.h"
@@ -42,14 +44,25 @@ static char            s_queued_action[2048] = {0};
 typedef enum {
     WORK_NONE = 0,
     WORK_SETUP_SEPARATE,
-    WORK_INSTALL_ZC
+    WORK_INSTALL_ZC,
+    WORK_UPD_ZC
 } ZlAndroidWorkKind;
 
 typedef struct {
     ZlAndroidWorkKind kind;
     char game_root[ZL_PATH_MAX];
     ZlZcInstallOpts zc_opts;
+    ZlRepoAuth auth_copy;
+    ZlUpdateCheckResult upd_copy;
 } AndroidWorkerArgs;
+
+typedef struct {
+    int  kind; /* 1=verify auth, 2=check updates, 3=check zupather */
+    int  prov;
+    char game_root[ZL_PATH_MAX];
+    char token_input[512];
+    ZlRepoAuth auth_copy;
+} AndroidAsyncArgs;
 
 static JNIEnv *attach_jni(bool *out_attached) {
     if (out_attached) *out_attached = false;
@@ -85,22 +98,44 @@ static void android_patcher_log_bridge(const char *msg) {
     android_log_cb(msg, NULL);
 }
 
-static bool android_http_get(const char *url, char **out_body, size_t *out_len, void *ctx) {
+static bool android_req_mem(
+    const char *url,
+    const char *auth_hdr,
+    const char *accept_hdr,
+    long *out_http_code,
+    char **out_body,
+    size_t *out_len,
+    void *ctx
+) {
     (void)ctx;
+    if (out_http_code) *out_http_code = 0;
+    if (out_body) *out_body = NULL;
+    if (out_len) *out_len = 0;
     if (!url || !out_body || !out_len || !s_activity_cls) return false;
-    *out_body = NULL;
-    *out_len = 0;
 
     bool attached = false;
     JNIEnv *env = attach_jni(&attached);
     if (!env) return false;
 
-    jmethodID mid = (*env)->GetStaticMethodID(env, s_activity_cls, "httpGetBytes", "(Ljava/lang/String;)[B");
+    jmethodID mid = (*env)->GetStaticMethodID(env, s_activity_cls, "httpRequestBytes",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[I)[B");
     bool ok = false;
     if (mid) {
         jstring ju = (*env)->NewStringUTF(env, url);
-        jbyteArray jarr = (jbyteArray)(*env)->CallStaticObjectMethod(env, s_activity_cls, mid, ju);
+        jstring jauth = auth_hdr ? (*env)->NewStringUTF(env, auth_hdr) : NULL;
+        jstring jacc = accept_hdr ? (*env)->NewStringUTF(env, accept_hdr) : NULL;
+        jintArray jcode = (*env)->NewIntArray(env, 1);
+        jbyteArray jarr = (jbyteArray)(*env)->CallStaticObjectMethod(env, s_activity_cls, mid, ju, jauth, jacc, jcode);
+        jint code_val = 0;
+        if (jcode) {
+            (*env)->GetIntArrayRegion(env, jcode, 0, 1, &code_val);
+            (*env)->DeleteLocalRef(env, jcode);
+        }
+        if (out_http_code) *out_http_code = (long)code_val;
         (*env)->DeleteLocalRef(env, ju);
+        if (jauth) (*env)->DeleteLocalRef(env, jauth);
+        if (jacc) (*env)->DeleteLocalRef(env, jacc);
+
         if (jarr) {
             jsize n = (*env)->GetArrayLength(env, jarr);
             if (n > 0) {
@@ -114,6 +149,10 @@ static bool android_http_get(const char *url, char **out_body, size_t *out_len, 
                 }
             }
             (*env)->DeleteLocalRef(env, jarr);
+        } else if (code_val >= 400 && code_val < 600) {
+            ok = true;
+            *out_body = strdup("");
+            *out_len = 0;
         }
     }
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
@@ -121,27 +160,64 @@ static bool android_http_get(const char *url, char **out_body, size_t *out_len, 
     return ok;
 }
 
-static bool android_http_download(const char *url, const char *dst_path, void *ctx) {
+static bool android_dl_file(
+    const char *url,
+    const char *auth_hdr,
+    const char *accept_hdr,
+    const char *dst_path,
+    long *out_http_code,
+    void *ctx
+) {
     (void)ctx;
+    if (out_http_code) *out_http_code = 0;
     if (!url || !dst_path || !s_activity_cls) return false;
     bool attached = false;
     JNIEnv *env = attach_jni(&attached);
     if (!env) return false;
 
-    jmethodID mid = (*env)->GetStaticMethodID(env, s_activity_cls, "httpDownloadToFile",
-                                              "(Ljava/lang/String;Ljava/lang/String;)Z");
+    jmethodID mid = (*env)->GetStaticMethodID(env, s_activity_cls, "httpDownloadWithHeaders",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[I)Z");
     bool ok = false;
     if (mid) {
         jstring ju = (*env)->NewStringUTF(env, url);
+        jstring jauth = auth_hdr ? (*env)->NewStringUTF(env, auth_hdr) : NULL;
+        jstring jacc = accept_hdr ? (*env)->NewStringUTF(env, accept_hdr) : NULL;
         jstring jd = (*env)->NewStringUTF(env, dst_path);
-        jboolean res = (*env)->CallStaticBooleanMethod(env, s_activity_cls, mid, ju, jd);
+        jintArray jcode = (*env)->NewIntArray(env, 1);
+        jboolean res = (*env)->CallStaticBooleanMethod(env, s_activity_cls, mid, ju, jauth, jacc, jd, jcode);
+        jint code_val = 0;
+        if (jcode) {
+            (*env)->GetIntArrayRegion(env, jcode, 0, 1, &code_val);
+            (*env)->DeleteLocalRef(env, jcode);
+        }
+        if (out_http_code) *out_http_code = (long)code_val;
         (*env)->DeleteLocalRef(env, ju);
+        if (jauth) (*env)->DeleteLocalRef(env, jauth);
+        if (jacc) (*env)->DeleteLocalRef(env, jacc);
         (*env)->DeleteLocalRef(env, jd);
         ok = (res == JNI_TRUE) && zl_file_exists(dst_path);
     }
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (attached) (*s_jvm)->DetachCurrentThread(s_jvm);
     return ok;
+}
+
+static const ZlHttpTransport s_android_http = {
+    .request_mem = android_req_mem,
+    .download_file = android_dl_file,
+    .ctx = NULL
+};
+
+static bool android_http_get(const char *url, char **out_body, size_t *out_len, void *ctx) {
+    long code = 0;
+    bool ok = android_req_mem(url, NULL, "Accept: application/vnd.github+json", &code, out_body, out_len, ctx);
+    return ok && code >= 200 && code < 300;
+}
+
+static bool android_http_download(const char *url, const char *dst_path, void *ctx) {
+    long code = 0;
+    bool ok = android_dl_file(url, NULL, NULL, dst_path, &code, ctx);
+    return ok && code >= 200 && code < 300;
 }
 
 static bool android_run_zc_patcher(const char *pkg_or_exe_path, const char *assets_dir, const char *stage_dir,
@@ -154,7 +230,7 @@ static bool android_run_zc_patcher(const char *pkg_or_exe_path, const char *asse
     p.target_dir = stage_dir;
     p.assets_root_dir = assets_dir;
     p.is_lite = opts->is_lite;
-    p.full_game_mode = opts->full_game && !opts->is_lite;
+    p.full_game_mode = opts->full_game;
     p.official_spheres = opts->official_spheres;
     p.width = (opts->target_w > 0) ? opts->target_w : 1200;
     p.height = (opts->target_h > 0) ? opts->target_h : 675;
@@ -170,6 +246,65 @@ static bool android_run_zc_patcher(const char *pkg_or_exe_path, const char *asse
     return ok;
 }
 
+static void *async_task_main(void *arg) {
+    AndroidAsyncArgs *aa = (AndroidAsyncArgs *)arg;
+    if (aa->kind == 1) {
+        char st[160] = { 0 }, dt[256] = { 0 };
+        bool ok = zl_repo_auth_verify(&aa->auth_copy, aa->prov,
+                                      aa->token_input[0] ? aa->token_input : NULL,
+                                      &s_android_http, st, sizeof(st), dt, sizeof(dt));
+        pthread_mutex_lock(&s_ui_mtx);
+        int p = (aa->prov == ZL_PROV_GITLAB) ? 1 : 0;
+        s_ui.repo_busy[p] = false;
+        if (ok) {
+            s_ui.auth = aa->auth_copy;
+            s_ui.repo_token_input[0] = '\0';
+            zl_ui_push_log(&s_ui, p == 1 ? "[AUTH] GitLab session verified." : "[AUTH] GitHub session verified.");
+        }
+        if (st[0]) snprintf(s_ui.repo_status[p], sizeof(s_ui.repo_status[p]), "%s", st);
+        if (dt[0]) snprintf(s_ui.repo_detail[p], sizeof(s_ui.repo_detail[p]), "%s", dt);
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
+    } else if (aa->kind == 2) {
+        ZlUpdateCheckResult res;
+        zl_check_all_updates(aa->game_root, &aa->auth_copy, &s_android_http, &res);
+        pthread_mutex_lock(&s_ui_mtx);
+        s_ui.updates = res;
+        s_ui.updates.checking = false;
+        if (s_ui.updates.launcher.update_available || s_ui.updates.compleluxe.update_available) {
+            zl_ui_push_log(&s_ui, "[UPDATE] Update available! Open Help -> Check for Updates...");
+        }
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
+    } else if (aa->kind == 3) {
+        ZlZuPatherInfo zp;
+        zl_check_zupather(aa->game_root, &aa->auth_copy, &s_android_http, &zp);
+        pthread_mutex_lock(&s_ui_mtx);
+        s_ui.zupather = zp;
+        s_ui.zupather.checking = false;
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
+    }
+    free(aa);
+    return NULL;
+}
+
+static void spawn_android_async_locked(int kind, int prov) {
+    AndroidAsyncArgs *aa = (AndroidAsyncArgs *)calloc(1, sizeof(AndroidAsyncArgs));
+    if (!aa) return;
+    aa->kind = kind;
+    aa->prov = prov;
+    snprintf(aa->game_root, sizeof(aa->game_root), "%s", s_ui.game_root);
+    snprintf(aa->token_input, sizeof(aa->token_input), "%s", s_ui.repo_token_input);
+    aa->auth_copy = s_ui.auth;
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&tid, &attr, async_task_main, aa) != 0) free(aa);
+    pthread_attr_destroy(&attr);
+}
+
 static void *worker_thread_main(void *arg) {
     AndroidWorkerArgs *wa = (AndroidWorkerArgs *)arg;
     bool ok = false;
@@ -181,7 +316,18 @@ static void *worker_thread_main(void *arg) {
         hooks.http_get = android_http_get;
         hooks.http_download = android_http_download;
         hooks.run_patcher = android_run_zc_patcher;
+        hooks.http = &s_android_http;
+        hooks.auth = &wa->auth_copy;
         ok = zl_install_zucompleluxe(wa->game_root, &wa->zc_opts, &hooks, android_log_cb, NULL);
+    } else if (wa->kind == WORK_UPD_ZC) {
+        ZlZcPlatformHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.http_get = android_http_get;
+        hooks.http_download = android_http_download;
+        hooks.run_patcher = android_run_zc_patcher;
+        hooks.http = &s_android_http;
+        hooks.auth = &wa->auth_copy;
+        ok = zl_apply_zucompleluxe_update(wa->game_root, &wa->upd_copy, &wa->auth_copy, &hooks, android_log_cb, NULL);
     }
 
     pthread_mutex_lock(&s_ui_mtx);
@@ -189,8 +335,8 @@ static void *worker_thread_main(void *arg) {
     zl_ui_refresh(&s_ui);
     if (wa->kind == WORK_SETUP_SEPARATE) {
         zl_ui_push_log(&s_ui, ok ? "[DONE] Separated into extras/ cleanly!" : "[FAIL] Separation failed.");
-    } else if (wa->kind == WORK_INSTALL_ZC) {
-        zl_ui_push_log(&s_ui, ok ? "[DONE] ZuCompleluxe installed into extras/!" : "[FAIL] ZuCompleluxe install failed.");
+    } else if (wa->kind == WORK_INSTALL_ZC || wa->kind == WORK_UPD_ZC) {
+        zl_ui_push_log(&s_ui, ok ? "[DONE] ZuCompleluxe ready in extras/!" : "[FAIL] ZuCompleluxe operation failed.");
     }
     s_worker_active = false;
     s_dirty = true;
@@ -207,6 +353,8 @@ static void start_worker_locked(ZlAndroidWorkKind kind, const char *title) {
     wa->kind = kind;
     snprintf(wa->game_root, sizeof(wa->game_root), "%s", s_ui.game_root);
     wa->zc_opts = s_ui.zc_opts;
+    wa->auth_copy = s_ui.auth;
+    wa->upd_copy = s_ui.updates;
 
     s_ui.busy = true;
     snprintf(s_ui.busy_title, sizeof(s_ui.busy_title), "%s", title);
@@ -245,6 +393,40 @@ static void dispatch_pending_action_locked(void) {
         case ZL_ACTION_RUN_ZC_INSTALL:
             start_worker_locked(WORK_INSTALL_ZC, "Installing ZuCompleluxe...");
             break;
+        case ZL_ACTION_APPLY_ZC_UPDATE:
+        case ZL_ACTION_APPLY_ALL_UPDATES:
+            start_worker_locked(WORK_UPD_ZC, "Updating ZuCompleluxe...");
+            break;
+        case ZL_ACTION_APPLY_LAUNCHER_UPDATE:
+        case ZL_ACTION_DOWNLOAD_ZUPATHER:
+        case ZL_ACTION_OPEN_URL:
+            if (s_ui.pending_url[0]) {
+                snprintf(s_queued_action, sizeof(s_queued_action), "OPEN_URL|%s", s_ui.pending_url);
+            } else if (s_ui.updates.launcher.html_url[0]) {
+                snprintf(s_queued_action, sizeof(s_queued_action), "OPEN_URL|%s", s_ui.updates.launcher.html_url);
+            }
+            break;
+        case ZL_ACTION_VERIFY_REPO_AUTH:
+            spawn_android_async_locked(1, s_ui.pending_prov);
+            break;
+        case ZL_ACTION_DISCONNECT_REPO:
+            zl_repo_auth_disconnect(&s_ui.auth, s_ui.pending_prov);
+            s_ui.repo_token_input[0] = '\0';
+            snprintf(s_ui.repo_status[s_ui.pending_prov], 160, "Not Connected");
+            snprintf(s_ui.repo_detail[s_ui.pending_prov], 256, "Disconnected. Tap Token box or Paste to reconnect.");
+            break;
+        case ZL_ACTION_PASTE_TOKEN:
+            queue_java_action_locked("PASTE_TOKEN");
+            break;
+        case ZL_ACTION_PROMPT_TOKEN_INPUT:
+            snprintf(s_queued_action, sizeof(s_queued_action), "PROMPT_TOKEN|%d", s_ui.pending_prov);
+            break;
+        case ZL_ACTION_CHECK_UPDATES:
+            spawn_android_async_locked(2, 0);
+            break;
+        case ZL_ACTION_CHECK_ZUPATHER:
+            spawn_android_async_locked(3, 0);
+            break;
         case ZL_ACTION_LAUNCH_GAME: {
             char mod_dir[ZL_PATH_MAX] = {0};
             char patch_dir[ZL_PATH_MAX] = {0};
@@ -257,8 +439,9 @@ static void dispatch_pending_action_locked(void) {
             }
             zl_resolve_userdata_dir(s_ui.game_root, &s_ui.cfg, userdata_dir, sizeof(userdata_dir));
             zl_mkdir_p(userdata_dir);
-            snprintf(s_queued_action, sizeof(s_queued_action), "LAUNCH_GAME|%s|%s|%s|%s",
-                     s_ui.game_root, mod_dir, patch_dir, userdata_dir);
+            int no_ztl = (s_ui.report.has_zumatest_log && !s_ui.cfg.use_zumatest_log) ? 1 : 0;
+            snprintf(s_queued_action, sizeof(s_queued_action), "LAUNCH_GAME|%s|%s|%s|%s|%d",
+                     s_ui.game_root, mod_dir, patch_dir, userdata_dir, no_ztl);
             break;
         }
         default:
@@ -268,7 +451,7 @@ static void dispatch_pending_action_locked(void) {
 
 JNIEXPORT void JNICALL
 Java_com_rizkybayuu_zulauncher_LauncherNative_nativeInit(
-    JNIEnv *env, jclass cls, jobject activity, jstring j_init_dir, jboolean j_has_perm) {
+    JNIEnv *env, jclass cls, jobject activity, jstring j_init_dir, jstring j_conf_dir, jboolean j_has_perm) {
     (void)activity;
     (*env)->GetJavaVM(env, &s_jvm);
     if (s_activity_cls) {
@@ -294,12 +477,21 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeInit(
     }
 
     const char *dir = j_init_dir ? (*env)->GetStringUTFChars(env, j_init_dir, NULL) : NULL;
+    const char *cdir = j_conf_dir ? (*env)->GetStringUTFChars(env, j_conf_dir, NULL) : NULL;
     pthread_mutex_lock(&s_ui_mtx);
     zl_ui_init(&s_ui, dir ? dir : "/storage/emulated/0/Zuma Deluxe");
+    if (cdir && cdir[0]) {
+        zl_repo_auth_init(&s_ui.auth, cdir);
+    }
     s_ui.has_storage_perm = (j_has_perm == JNI_TRUE);
+    if (s_ui.cfg.auto_update_mode > 0) {
+        s_ui.updates.checking = true;
+        spawn_android_async_locked(2, 0);
+    }
     s_dirty = true;
     pthread_mutex_unlock(&s_ui_mtx);
     if (dir) (*env)->ReleaseStringUTFChars(env, j_init_dir, dir);
+    if (cdir) (*env)->ReleaseStringUTFChars(env, j_conf_dir, cdir);
 }
 
 JNIEXPORT void JNICALL
@@ -505,6 +697,19 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeBeginModSource(JNIEnv *env, 
         s_dirty = true;
         pthread_mutex_unlock(&s_ui_mtx);
         (*env)->ReleaseStringUTFChars(env, j_path, p);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativePasteToken(JNIEnv *env, jclass cls, jstring j_tok) {
+    (void)cls;
+    const char *t = j_tok ? (*env)->GetStringUTFChars(env, j_tok, NULL) : NULL;
+    if (t) {
+        pthread_mutex_lock(&s_ui_mtx);
+        zl_ui_paste_token(&s_ui, t);
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
+        (*env)->ReleaseStringUTFChars(env, j_tok, t);
     }
 }
 

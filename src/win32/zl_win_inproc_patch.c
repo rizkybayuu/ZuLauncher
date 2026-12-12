@@ -196,7 +196,7 @@ bool zl_win_inproc_patch_stage(
             zl_copy_file(mr_p, mm_p);
         }
 
-        if (opts->full_game && !opts->is_lite) {
+        if (opts->full_game) {
             char fg_src[ZL_PATH_MAX];
             zl_path_join(fg_src, sizeof(fg_src), assets_dir, "full-game");
             /* Clean Vanilla level subdirectories overwritten by Full-Game levels before copy */
@@ -223,7 +223,7 @@ bool zl_win_inproc_patch_stage(
         }
     }
 
-    bool full_mode = opts->full_game && !opts->is_lite;
+    bool full_mode = opts->full_game;
     zc_android_generate_procedural_retail_assets(stage_dir, NULL, inproc_zc_log);
     zc_android_generate_dialog_button_locked(stage_dir, inproc_zc_log);
     zc_android_generate_advtemple5_tut(stage_dir, inproc_zc_log);

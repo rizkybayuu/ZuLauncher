@@ -48,7 +48,7 @@ typedef struct {
     bool          has_extras_dir;
     bool          has_residual_files;
     bool          has_compleluxe_levels_xml;
-    bool          has_linux_leftovers;
+    bool          has_zumatest_log;
     bool          is_lite_patched;
     int           missing_count;
     char          missing_files[ZL_MAX_MISSING_FILES][128];

@@ -628,11 +628,7 @@ void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out) {
     if (zl_resolve_ci_file(out->root_dir, "levels/levels.xml", lxp, sizeof(lxp))) {
         out->has_compleluxe_levels_xml = levels_xml_is_compleluxe(lxp);
     }
-    out->has_linux_leftovers =
-        zl_resolve_ci_file(out->root_dir, ".zc_linux_appimage", tmp, sizeof(tmp)) ||
-        zl_resolve_ci_file(out->root_dir, "Zuma Deluxe.AppImage", tmp, sizeof(tmp)) ||
-        zl_resolve_ci_file(out->root_dir, "zuma_icon.png", tmp, sizeof(tmp)) ||
-        zl_resolve_ci_file(out->root_dir, "libzuma_aot.so", tmp, sizeof(tmp));
+    out->has_zumatest_log = zl_resolve_ci_file(out->root_dir, "zumatest.log", tmp, sizeof(tmp));
 
     char cust_dir[ZL_PATH_MAX] = { 0 };
     bool has_customres = zl_resolve_ci_dir(out->root_dir, "imagescustomres", cust_dir, sizeof(cust_dir)) &&
@@ -645,7 +641,7 @@ void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out) {
     bool has_fg_leftovers = has_root_compleluxe_leftovers(out->root_dir);
 
     out->has_residual_files = out->has_compleluxe_levels_xml || has_customres || has_zc_ini ||
-                              has_bak_manifest || has_fg_leftovers || out->has_linux_leftovers;
+                              has_bak_manifest || has_fg_leftovers;
 
     (void)has_prop_xml;
     pak_names_free(&pak);

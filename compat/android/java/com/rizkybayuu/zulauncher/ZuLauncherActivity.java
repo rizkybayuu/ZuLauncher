@@ -3,6 +3,9 @@ package com.rizkybayuu.zulauncher;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -85,7 +88,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
             initDir = discoverDefaultZumaDir();
         }
 
-        LauncherNative.nativeInit(this, initDir, hasStoragePerm());
+        LauncherNative.nativeInit(this, initDir, getFilesDir().getAbsolutePath(), hasStoragePerm());
         syncSystemTheme();
         bakeAndUploadFontAtlas();
 
@@ -379,8 +382,45 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                 it.putExtra(ZumaRunnerActivity.EXTRA_MOD_DIR, parts[2]);
                 it.putExtra(ZumaRunnerActivity.EXTRA_PATCH_DIR, parts[3]);
                 it.putExtra(ZumaRunnerActivity.EXTRA_USERDATA_DIR, parts[4]);
+                boolean noZtl = (parts.length >= 6 && "1".equals(parts[5]));
+                it.putExtra(ZumaRunnerActivity.EXTRA_NO_ZUMATEST_LOG, noZtl);
                 startActivity(it);
             }
+        } else if (cmd.startsWith("OPEN_URL|")) {
+            String url = cmd.substring(9);
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Throwable t) {
+                Toast.makeText(this, "Cannot open URL: " + url, Toast.LENGTH_SHORT).show();
+            }
+        } else if ("PASTE_TOKEN".equals(cmd)) {
+            String clip = getClipboardText();
+            if (clip != null && !clip.isEmpty()) {
+                LauncherNative.nativePasteToken(clip);
+                activeRenderUntilMs = System.currentTimeMillis() + 500L;
+            } else {
+                Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show();
+            }
+        } else if (cmd.startsWith("PROMPT_TOKEN|")) {
+            String pName = "1".equals(cmd.substring(13)) ? "GitLab" : "GitHub";
+            final EditText et = new EditText(this);
+            et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            et.setHint("Paste " + pName + " Personal Access Token");
+            String clip = getClipboardText();
+            if (clip != null && !clip.trim().isEmpty()) {
+                et.setText(clip.trim());
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Enter " + pName + " Token")
+                    .setView(et)
+                    .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            LauncherNative.nativePasteToken(et.getText().toString().trim());
+                            activeRenderUntilMs = System.currentTimeMillis() + 500L;
+                        }
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
         } else if ("EXIT".equals(cmd)) {
             finish();
         }
@@ -502,27 +542,64 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         b.show();
     }
 
-    public static byte[] httpGetBytes(String urlStr) {
+    private String getClipboardText() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()) {
+                ClipData cd = cm.getPrimaryClip();
+                if (cd != null && cd.getItemCount() > 0 && cd.getItemAt(0).getText() != null) {
+                    return cd.getItemAt(0).getText().toString();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static void applyHeaderLine(HttpURLConnection conn, String line, String defaultKey) {
+        if (conn == null || line == null || line.isEmpty()) return;
+        int col = line.indexOf(':');
+        if (col > 0) {
+            String k = line.substring(0, col).trim();
+            String v = line.substring(col + 1).trim();
+            if (!k.isEmpty()) conn.setRequestProperty(k, v);
+        } else if (defaultKey != null && !defaultKey.isEmpty()) {
+            conn.setRequestProperty(defaultKey, line.trim());
+        }
+    }
+
+    public static byte[] httpRequestBytes(String urlStr, String authHdr, String acceptHdr, int[] outCode) {
+        if (outCode != null && outCode.length > 0) outCode[0] = 0;
         HttpURLConnection conn = null;
         try {
             String cur = urlStr;
-            for (int hop = 0; hop < 6; hop++) {
-                conn = (HttpURLConnection) new URL(cur).openConnection();
+            String origHost = new URL(cur).getHost();
+            for (int hop = 0; hop < 8; hop++) {
+                URL u = new URL(cur);
+                conn = (HttpURLConnection) u.openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(30000);
                 conn.setRequestProperty("User-Agent", "ZuLauncher/0.1");
-                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                if (acceptHdr != null && !acceptHdr.isEmpty()) {
+                    applyHeaderLine(conn, acceptHdr, "Accept");
+                } else {
+                    conn.setRequestProperty("Accept", "application/vnd.github+json");
+                }
+                if (authHdr != null && !authHdr.isEmpty() && u.getHost() != null && u.getHost().equalsIgnoreCase(origHost)) {
+                    applyHeaderLine(conn, authHdr, "Authorization");
+                }
                 int code = conn.getResponseCode();
+                if (outCode != null && outCode.length > 0) outCode[0] = code;
                 if (code >= 300 && code < 400) {
                     String loc = conn.getHeaderField("Location");
                     conn.disconnect();
                     conn = null;
                     if (loc == null || loc.isEmpty()) return null;
-                    cur = loc;
+                    cur = new URL(u, loc).toString();
                     continue;
                 }
-                if (code != 200) return null;
+                if (code < 200 || code >= 300) return null;
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 byte[] buf = new byte[16384];
                 try (InputStream is = conn.getInputStream()) {
@@ -540,26 +617,36 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         return null;
     }
 
-    public static boolean httpDownloadToFile(String urlStr, String dstPath) {
+    public static boolean httpDownloadWithHeaders(String urlStr, String authHdr, String acceptHdr, String dstPath, int[] outCode) {
+        if (outCode != null && outCode.length > 0) outCode[0] = 0;
         HttpURLConnection conn = null;
         try {
             String cur = urlStr;
-            for (int hop = 0; hop < 6; hop++) {
-                conn = (HttpURLConnection) new URL(cur).openConnection();
+            String origHost = new URL(cur).getHost();
+            for (int hop = 0; hop < 8; hop++) {
+                URL u = new URL(cur);
+                conn = (HttpURLConnection) u.openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(120000);
                 conn.setRequestProperty("User-Agent", "ZuLauncher/0.1");
+                if (acceptHdr != null && !acceptHdr.isEmpty()) {
+                    applyHeaderLine(conn, acceptHdr, "Accept");
+                }
+                if (authHdr != null && !authHdr.isEmpty() && u.getHost() != null && u.getHost().equalsIgnoreCase(origHost)) {
+                    applyHeaderLine(conn, authHdr, "Authorization");
+                }
                 int code = conn.getResponseCode();
+                if (outCode != null && outCode.length > 0) outCode[0] = code;
                 if (code >= 300 && code < 400) {
                     String loc = conn.getHeaderField("Location");
                     conn.disconnect();
                     conn = null;
                     if (loc == null || loc.isEmpty()) return false;
-                    cur = loc;
+                    cur = new URL(u, loc).toString();
                     continue;
                 }
-                if (code != 200) return false;
+                if (code < 200 || code >= 300) return false;
                 File out = new File(dstPath);
                 if (out.getParentFile() != null) out.getParentFile().mkdirs();
                 byte[] buf = new byte[32768];
@@ -576,5 +663,13 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
             if (conn != null) conn.disconnect();
         }
         return false;
+    }
+
+    public static byte[] httpGetBytes(String urlStr) {
+        return httpRequestBytes(urlStr, null, null, null);
+    }
+
+    public static boolean httpDownloadToFile(String urlStr, String dstPath) {
+        return httpDownloadWithHeaders(urlStr, null, null, dstPath, null);
     }
 }

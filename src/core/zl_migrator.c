@@ -460,13 +460,8 @@ static int migrate_classify_cb(const ZlWalkEntry *ent, void *ctx) {
     char src[ZL_PATH_MAX];
     zl_path_join(src, sizeof(src), m->game_root, rel);
 
-    /* Legacy patch/runtime logs, Linux wrapper leftovers & cached thumbnails purged from root */
-    if (zl_stricmp(rel, "zumatest.log") == 0 ||
-        zl_stricmp(rel, "crash.txt") == 0 ||
-        zl_stricmp(rel, ".zc_linux_appimage") == 0 ||
-        zl_stricmp(rel, "Zuma Deluxe.AppImage") == 0 ||
-        zl_stricmp(rel, "zuma_icon.png") == 0 ||
-        zl_stricmp(rel, "levels/levels_zcplx.xml") == 0 ||
+    /* Only remove stale ZuCompleluxe engine cache leftovers; never delete user files, logs, or AppImage/APK ports */
+    if (zl_stricmp(rel, "levels/levels_zcplx.xml") == 0 ||
         zl_stricmp(rel, "libzuma_aot.so") == 0 ||
         has_ci_prefix(rel, "levels/cached_thumbnails/")) {
         strset_add(&m->to_delete_from_root, rel);
@@ -933,11 +928,13 @@ bool zl_migrate_root_to_extras(
         }
     }
 
-    /* Clean up stray root ./blackswirley/ directory caused by older path-join bug if present */
+    /* Clean up stray root ./blackswirley/ directory caused by older path-join bug if it holds Zuma level files */
     char stray_bs[ZL_PATH_MAX];
     if (zl_resolve_ci_dir(game_root, "blackswirley", stray_bs, sizeof(stray_bs))) {
-        char root_lvls[ZL_PATH_MAX];
-        if (zl_resolve_ci_dir(game_root, "levels", root_lvls, sizeof(root_lvls))) {
+        char bs_dat[ZL_PATH_MAX], bs_jpg[ZL_PATH_MAX], root_lvls[ZL_PATH_MAX];
+        bool looks_like_bs = zl_resolve_ci_file(stray_bs, "blackswirley.dat", bs_dat, sizeof(bs_dat)) ||
+                             zl_resolve_ci_file(stray_bs, "blackswirley.jpg", bs_jpg, sizeof(bs_jpg));
+        if (looks_like_bs && zl_resolve_ci_dir(game_root, "levels", root_lvls, sizeof(root_lvls))) {
             if (is_full && mod_dst[0]) {
                 char ml[ZL_PATH_MAX], mbs[ZL_PATH_MAX];
                 zl_path_join(ml, sizeof(ml), mod_dst, "levels");

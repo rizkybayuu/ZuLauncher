@@ -4,6 +4,8 @@
 #include "zl_extras.h"
 #include "zl_fs.h"
 #include "zl_mod_installer.h"
+#include "zl_repo_auth.h"
+#include "zl_updater.h"
 #include "zl_validator.h"
 #include "zl_zc_installer.h"
 #include <stdbool.h>
@@ -19,6 +21,13 @@ typedef enum {
     ZL_MODAL_MOD_SOURCE,
     ZL_MODAL_MOD_CONFIRM,
     ZL_MODAL_ZC_INSTALL,
+    ZL_MODAL_GITHUB,
+    ZL_MODAL_GITLAB,
+    ZL_MODAL_UPDATES,
+    ZL_MODAL_ZUPATHER,
+    ZL_MODAL_PREFERENCES,
+    ZL_MODAL_SHORTCUTS,
+    ZL_MODAL_COFFEE,
     ZL_MODAL_PROGRESS,
     ZL_MODAL_ABOUT
 } ZlModalKind;
@@ -36,52 +45,78 @@ typedef enum {
     ZL_ACTION_TOGGLE_THEME,
     ZL_ACTION_SAVE_CFG,
     ZL_ACTION_GRANT_STORAGE,
+    ZL_ACTION_VERIFY_REPO_AUTH,
+    ZL_ACTION_DISCONNECT_REPO,
+    ZL_ACTION_PASTE_TOKEN,
+    ZL_ACTION_PROMPT_TOKEN_INPUT,
+    ZL_ACTION_CHECK_UPDATES,
+    ZL_ACTION_APPLY_LAUNCHER_UPDATE,
+    ZL_ACTION_APPLY_ZC_UPDATE,
+    ZL_ACTION_APPLY_ALL_UPDATES,
+    ZL_ACTION_CHECK_ZUPATHER,
+    ZL_ACTION_DOWNLOAD_ZUPATHER,
+    ZL_ACTION_LAUNCH_ZUPATHER,
+    ZL_ACTION_OPEN_URL,
     ZL_ACTION_EXIT
 } ZlPlatformAction;
 
 #define ZL_MAX_LOG_LINES 14
 
 typedef struct {
-    char               game_root[ZL_PATH_MAX];
-    ZlValidationReport report;
-    ZlExtrasCatalog    catalog;
-    ZlConfig           cfg;
+    char                game_root[ZL_PATH_MAX];
+    ZlValidationReport  report;
+    ZlExtrasCatalog     catalog;
+    ZlConfig            cfg;
 
     /* Android/permission capability flag (always true on Windows/Linux) */
-    bool               has_storage_perm;
+    bool                has_storage_perm;
 
     /* Menu bar state (0=none, 1=File, 2=View, 3=Settings, 4=Help) */
-    int                open_menu;
+    int                 open_menu;
 
     /* Scroll offsets for dual rectangular panes (Left = Mods, Right = Patches) */
-    float              mods_scroll_y;
-    float              patches_scroll_y;
-    float              mods_content_h;
-    float              patches_content_h;
-    float              mods_view_h;
-    float              patches_view_h;
-    bool               pointer_down;
+    float               mods_scroll_y;
+    float               patches_scroll_y;
+    float               mods_content_h;
+    float               patches_content_h;
+    float               mods_view_h;
+    float               patches_view_h;
+    bool                pointer_down;
 
     /* Modals */
-    ZlModalKind        modal;
-    ZlNearbyCandidate  nearby_cands[ZL_MAX_NEARBY_CANDS];
-    int                nearby_count;
-    int                nearby_selected;
+    ZlModalKind         modal;
+    ZlNearbyCandidate   nearby_cands[ZL_MAX_NEARBY_CANDS];
+    int                 nearby_count;
+    int                 nearby_selected;
 
-    ZlModProbeResult   mod_probe;
-    int                mod_cand_idx;
-    ZlPackageKind      mod_kind_override;
-    char               mod_custom_name[128];
+    ZlModProbeResult    mod_probe;
+    int                 mod_cand_idx;
+    ZlPackageKind       mod_kind_override;
+    char                mod_custom_name[128];
 
-    ZlZcInstallOpts    zc_opts;
-    bool               busy;
-    char               busy_title[128];
-    char               status_line[256];
-    char               logs[ZL_MAX_LOG_LINES][256];
-    int                log_count;
+    ZlZcInstallOpts     zc_opts;
+    bool                busy;
+    char                busy_title[128];
+    char                status_line[256];
+    char                logs[ZL_MAX_LOG_LINES][256];
+    int                 log_count;
+
+    /* Auth, Dual Updates & ZuPather */
+    ZlRepoAuth          auth;
+    ZlUpdateCheckResult updates;
+    ZlZuPatherInfo      zupather;
+    char                repo_token_input[512];
+    char                repo_status[2][160];
+    char                repo_detail[2][256];
+    bool                repo_busy[2];
+    float               caret_anim_t;
+    int                 shortcuts_page;
+    int                 pending_prov;
+    char                pending_url[512];
+    ZlModalKind         auth_return_modal;
 
     /* Queued action for the platform event loop */
-    ZlPlatformAction   pending_action;
+    ZlPlatformAction    pending_action;
 } ZlUiState;
 
 typedef struct {
@@ -119,6 +154,16 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
 
 /* Interactive scroll routing for dual rectangular Mod/Patch panes. */
 void zl_ui_handle_scroll(ZlUiState *st, float win_w, float win_h, float pointer_x, float wheel_dy);
+
+/* Keyboard & token-input helpers for shortcuts & Connect to GitHub/GitLab modals. */
+void zl_ui_on_text_input(ZlUiState *st, const char *utf8_text);
+void zl_ui_on_key(ZlUiState *st, int key_code, bool ctrl_down);
+void zl_ui_paste_token(ZlUiState *st, const char *clip_text);
+
+/* Modal launchers usable from CLI/host shortcuts. */
+void zl_ui_open_auth_modal(ZlUiState *st, int prov, ZlModalKind return_modal);
+void zl_ui_open_updates_modal(ZlUiState *st, bool trigger_check);
+void zl_ui_open_zupather_modal(ZlUiState *st, bool trigger_check);
 
 #ifdef __cplusplus
 }

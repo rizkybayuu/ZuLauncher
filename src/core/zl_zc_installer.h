@@ -2,6 +2,7 @@
 #define ZL_ZC_INSTALLER_H
 
 #include "zl_fs.h"
+#include "zl_repo_auth.h"
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -24,6 +25,8 @@ typedef struct {
     bool (*http_download)(const char *url, const char *dst_path, void *ctx);
     bool (*run_patcher)(const char *pkg_or_exe_path, const char *assets_dir, const char *stage_dir,
                         const ZlZcInstallOpts *opts, zl_log_fn logger, void *log_ctx);
+    const ZlHttpTransport *http;
+    const ZlRepoAuth      *auth;
     void *ctx;
 } ZlZcPlatformHooks;
 

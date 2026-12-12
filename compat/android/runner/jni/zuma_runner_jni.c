@@ -465,6 +465,13 @@ Java_com_rizkybayuu_zumadeluxe_ZumaNativeBridge_nativeSetOverlayLayers(
     if (ud) (*env)->ReleaseStringUTFChars(env, j_userdata_dir, ud);
 }
 
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zumadeluxe_ZumaNativeBridge_nativeSetSuppressZumaTestLog(
+    JNIEnv *env, jclass cls, jboolean suppress) {
+    (void)env; (void)cls;
+    zc_vfs_set_suppress_zumatest_log(suppress == JNI_TRUE ? 1 : 0);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_rizkybayuu_zumadeluxe_ZumaNativeBridge_nativeEnsureAotBundleSilent(
     JNIEnv *env, jclass cls, jstring j_exe, jstring j_abi, jstring j_cache_dir) {

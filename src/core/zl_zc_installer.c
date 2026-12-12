@@ -2,6 +2,7 @@
 #include "zl_zc_installer.h"
 #include "zl_archive.h"
 #include "zl_migrator.h"
+#include "zl_updater.h"
 #include "zl_validator.h"
 #include "zl_version.h"
 #include "zl_zip.h"
@@ -722,11 +723,8 @@ bool zl_install_zucompleluxe(
 ) {
     if (!game_root || !opts || !hooks || !hooks->run_patcher) return false;
 
-    /* Enforce real ZuCompleluxe rules cleanly */
+    /* Enforce real ZuCompleluxe rules cleanly (BOTH Full and Lite support Full-Game & Patch-Only) */
     ZlZcInstallOpts eff = *opts;
-    if (eff.is_lite) {
-        eff.full_game = false;
-    }
     if (eff.full_game) {
         eff.target_w = 1200;
         eff.target_h = 675;
@@ -751,6 +749,8 @@ bool zl_install_zucompleluxe(
     zl_rm_tree(tmp_root);
     if (!zl_mkdir_p(stage_dir)) return false;
 
+    char installed_tag[64] = { 0 };
+    char installed_prov[32] = "local";
     char pkg_path[ZL_PATH_MAX] = { 0 };
     if (eff.from_local_file) {
         if (!eff.local_pkg_path[0] || !zl_file_exists(eff.local_pkg_path)) {
@@ -760,91 +760,150 @@ bool zl_install_zucompleluxe(
         }
         snprintf(pkg_path, sizeof(pkg_path), "%s", eff.local_pkg_path);
     } else {
-        if (!hooks->http_get || !hooks->http_download) {
-            zl_rm_tree(tmp_root);
-            return false;
-        }
-        const char *gl_url = eff.is_lite ? ZL_GL_LITE_LIST : ZL_GL_FULL_LIST;
-        const char *gh_api = eff.is_lite ? ZL_GH_LITE_LATEST : ZL_GH_FULL_LATEST;
-        const char *gh_web = eff.is_lite ? ZL_GH_LITE_LATEST_WEB : ZL_GH_FULL_LATEST_WEB;
-        if (logger) logger("[NET] Checking latest ZuCompleluxe release metadata...", log_ctx);
-
-        char *body = NULL;
-        size_t blen = 0;
-        char cands[3][1024];
-        char cand_tags[3][64];
-        int cand_cnt = 0;
-        memset(cands, 0, sizeof(cands));
-        memset(cand_tags, 0, sizeof(cand_tags));
-
-        /* 1. Try GitHub /releases/latest web page FIRST (CDN-backed, no API rate limit) */
-        body = NULL;
-        if (hooks->http_get(gh_web, &body, &blen, hooks->ctx) && body) {
-            if (extract_tag_from_github_web(body, cand_tags[cand_cnt], sizeof(cand_tags[cand_cnt]))) {
-                const char *repo = eff.is_lite ? "ZuCompleluxe-lite" : "ZuCompleluxe";
-                snprintf(cands[cand_cnt], sizeof(cands[cand_cnt]),
-                         "https://github.com/rizkybayuu/%s/releases/download/%s/%s-%s-android-arm64-v8a_x86_64-64bit.zip",
-                         repo, cand_tags[cand_cnt], repo, cand_tags[cand_cnt]);
-                cand_cnt++;
-            }
-            free(body);
-        }
-
-        /* 2. Try GitHub Releases JSON API */
-        body = NULL;
-        if (cand_cnt < 3 && hooks->http_get(gh_api, &body, &blen, hooks->ctx) && body) {
-            if (zl_pick_release_asset_url(body, eff.is_lite, false,
-                                          cands[cand_cnt], sizeof(cands[cand_cnt]),
-                                          cand_tags[cand_cnt], sizeof(cand_tags[cand_cnt]))) {
-                bool dup = false;
-                for (int i = 0; i < cand_cnt; ++i) {
-                    if (strcmp(cands[i], cands[cand_cnt]) == 0) dup = true;
+        /* Try authenticated release download first when ZlHttpTransport is supplied */
+        bool handled_via_auth_dl = false;
+        if (hooks->http && hooks->http->request_mem && hooks->http->download_file) {
+            bool has_priv = hooks->auth && ((hooks->auth->gh_connected && hooks->auth->gh_repo_ok) ||
+                                            (hooks->auth->gl_connected && hooks->auth->gl_repo_ok));
+            if (eff.is_lite || has_priv) {
+                const char *provs[2];
+                int p_ids[2];
+                if (hooks->auth && hooks->auth->gl_connected && hooks->auth->gl_repo_ok &&
+                    !(hooks->auth->gh_connected && hooks->auth->gh_repo_ok)) {
+                    provs[0] = eff.is_lite ? ZL_GL_LITE_LIST : ZL_GL_FULL_LIST; p_ids[0] = ZL_PROV_GITLAB;
+                    provs[1] = eff.is_lite ? ZL_GH_LITE_LATEST : ZL_GH_FULL_LATEST; p_ids[1] = ZL_PROV_GITHUB;
+                } else {
+                    provs[0] = eff.is_lite ? ZL_GH_LITE_LATEST : ZL_GH_FULL_LATEST; p_ids[0] = ZL_PROV_GITHUB;
+                    provs[1] = eff.is_lite ? ZL_GL_LITE_LIST : ZL_GL_FULL_LIST; p_ids[1] = ZL_PROV_GITLAB;
                 }
-                if (!dup) cand_cnt++;
-            }
-            free(body);
-        }
-
-        /* 3. Try GitLab Releases API fallback */
-        body = NULL;
-        if (cand_cnt < 3 && hooks->http_get(gl_url, &body, &blen, hooks->ctx) && body) {
-            if (zl_pick_release_asset_url(body, eff.is_lite, false,
-                                          cands[cand_cnt], sizeof(cands[cand_cnt]),
-                                          cand_tags[cand_cnt], sizeof(cand_tags[cand_cnt]))) {
-                cand_cnt++;
-            }
-            free(body);
-        }
-
-        if (cand_cnt == 0) {
-            if (!eff.is_lite) {
-                if (logger) {
-                    logger("[ERROR] ZuCompleluxe Full online repo is private/unavailable. Use Local File... (.apk/.zip/.exe/.AppImage) or select Lite edition.", log_ctx);
+                for (int pi = 0; pi < 2 && !handled_via_auth_dl; ++pi) {
+                    char ahdr[600] = { 0 };
+                    bool ha = hooks->auth && zl_repo_auth_format_header(hooks->auth, p_ids[pi], false, ahdr, sizeof(ahdr));
+                    const char *acc = (p_ids[pi] == ZL_PROV_GITLAB) ? "Accept: application/json" : "Accept: application/vnd.github+json";
+                    char *jb = NULL; size_t jl = 0; long hcode = 0;
+                    if (!hooks->http->request_mem(provs[pi], ha ? ahdr : NULL, acc, &hcode, &jb, &jl, hooks->http->ctx) || !jb || hcode < 200 || hcode >= 300) {
+                        if (p_ids[pi] == ZL_PROV_GITLAB && ha && hcode == 401) {
+                            free(jb); jb = NULL; jl = 0;
+                            zl_repo_auth_format_header(hooks->auth, p_ids[pi], true, ahdr, sizeof(ahdr));
+                            hooks->http->request_mem(provs[pi], ahdr, acc, &hcode, &jb, &jl, hooks->http->ctx);
+                        }
+                    }
+                    if (jb && hcode >= 200 && hcode < 300) {
+                        ZlReleaseInfo rinfo;
+                        if (zl_parse_release_json(jb, p_ids[pi], ZL_APP_ZUCOMPLELUXE, eff.is_lite, zl_current_target_os(), true, &rinfo)) {
+                            const char *bn = rinfo.asset_name[0] ? rinfo.asset_name : zl_path_basename(rinfo.browser_url);
+                            zl_path_join(pkg_path, sizeof(pkg_path), tmp_root, bn);
+                            if (logger) {
+                                char msg[512];
+                                snprintf(msg, sizeof(msg), "[NET] Downloading %s (%s) from %s...",
+                                         bn, rinfo.tag, (p_ids[pi] == ZL_PROV_GITLAB) ? "GitLab" : "GitHub");
+                                logger(msg, log_ctx);
+                            }
+                            if (zl_download_release_asset(&rinfo, hooks->auth, hooks->http, pkg_path, logger, log_ctx)) {
+                                snprintf(installed_tag, sizeof(installed_tag), "%s", rinfo.tag);
+                                snprintf(installed_prov, sizeof(installed_prov), "%s",
+                                         (p_ids[pi] == ZL_PROV_GITLAB) ? "gitlab" : "github");
+                                handled_via_auth_dl = true;
+                            }
+                        }
+                    }
+                    free(jb);
                 }
-            } else {
-                if (logger) logger("[ERROR] Could not locate downloadable ZuCompleluxe-lite archive online.", log_ctx);
             }
-            zl_rm_tree(tmp_root);
-            return false;
         }
+        if (!handled_via_auth_dl) {
+            if (!hooks->http_get || !hooks->http_download) {
+                if (!eff.is_lite && logger) {
+                    logger("[ERROR] ZuCompleluxe Full repo is private. Connect GitHub/GitLab or select Local File...", log_ctx);
+                }
+                zl_rm_tree(tmp_root);
+                return false;
+            }
+            const char *gl_url = eff.is_lite ? ZL_GL_LITE_LIST : ZL_GL_FULL_LIST;
+            const char *gh_api = eff.is_lite ? ZL_GH_LITE_LATEST : ZL_GH_FULL_LATEST;
+            const char *gh_web = eff.is_lite ? ZL_GH_LITE_LATEST_WEB : ZL_GH_FULL_LATEST_WEB;
+            if (logger) logger("[NET] Checking latest ZuCompleluxe release metadata...", log_ctx);
 
-        bool dl_ok = false;
-        for (int ci = 0; ci < cand_cnt && !dl_ok; ++ci) {
-            zl_path_join(pkg_path, sizeof(pkg_path), tmp_root, zl_path_basename(cands[ci]));
-            zl_remove_file(pkg_path);
-            char msg[512];
-            snprintf(msg, sizeof(msg), "[NET] Downloading %s (%s) [mirror %d/%d]...",
-                     zl_path_basename(cands[ci]), cand_tags[ci][0] ? cand_tags[ci] : "latest",
-                     ci + 1, cand_cnt);
-            if (logger) logger(msg, log_ctx);
-            if (hooks->http_download(cands[ci], pkg_path, hooks->ctx)) {
-                dl_ok = true;
+            char *body = NULL;
+            size_t blen = 0;
+            char cands[3][1024];
+            char cand_tags[3][64];
+            int cand_cnt = 0;
+            memset(cands, 0, sizeof(cands));
+            memset(cand_tags, 0, sizeof(cand_tags));
+
+            /* 1. Try GitHub /releases/latest web page FIRST (CDN-backed, no API rate limit) */
+            body = NULL;
+            if (hooks->http_get(gh_web, &body, &blen, hooks->ctx) && body) {
+                if (extract_tag_from_github_web(body, cand_tags[cand_cnt], sizeof(cand_tags[cand_cnt]))) {
+                    const char *repo = eff.is_lite ? "ZuCompleluxe-lite" : "ZuCompleluxe";
+                    snprintf(cands[cand_cnt], sizeof(cands[cand_cnt]),
+                             "https://github.com/rizkybayuu/%s/releases/download/%s/%s-%s-android-arm64-v8a_x86_64-64bit.zip",
+                             repo, cand_tags[cand_cnt], repo, cand_tags[cand_cnt]);
+                    cand_cnt++;
+                }
+                free(body);
             }
-        }
-        if (!dl_ok) {
-            if (logger) logger("[ERROR] Download failed across all mirrors. Check Local File... option if offline/private.", log_ctx);
-            zl_rm_tree(tmp_root);
-            return false;
+
+            /* 2. Try GitHub Releases JSON API */
+            body = NULL;
+            if (cand_cnt < 3 && hooks->http_get(gh_api, &body, &blen, hooks->ctx) && body) {
+                if (zl_pick_release_asset_url(body, eff.is_lite, false,
+                                              cands[cand_cnt], sizeof(cands[cand_cnt]),
+                                              cand_tags[cand_cnt], sizeof(cand_tags[cand_cnt]))) {
+                    bool dup = false;
+                    for (int i = 0; i < cand_cnt; ++i) {
+                        if (strcmp(cands[i], cands[cand_cnt]) == 0) dup = true;
+                    }
+                    if (!dup) cand_cnt++;
+                }
+                free(body);
+            }
+
+            /* 3. Try GitLab Releases API fallback */
+            body = NULL;
+            if (cand_cnt < 3 && hooks->http_get(gl_url, &body, &blen, hooks->ctx) && body) {
+                if (zl_pick_release_asset_url(body, eff.is_lite, false,
+                                              cands[cand_cnt], sizeof(cands[cand_cnt]),
+                                              cand_tags[cand_cnt], sizeof(cand_tags[cand_cnt]))) {
+                    cand_cnt++;
+                }
+                free(body);
+            }
+
+            if (cand_cnt == 0) {
+                if (!eff.is_lite) {
+                    if (logger) {
+                        logger("[ERROR] ZuCompleluxe Full repo is private. Connect to GitHub/GitLab or use Local File...", log_ctx);
+                    }
+                } else {
+                    if (logger) logger("[ERROR] Could not locate downloadable ZuCompleluxe-lite archive online.", log_ctx);
+                }
+                zl_rm_tree(tmp_root);
+                return false;
+            }
+
+            bool dl_ok = false;
+            for (int ci = 0; ci < cand_cnt && !dl_ok; ++ci) {
+                zl_path_join(pkg_path, sizeof(pkg_path), tmp_root, zl_path_basename(cands[ci]));
+                zl_remove_file(pkg_path);
+                char msg[512];
+                snprintf(msg, sizeof(msg), "[NET] Downloading %s (%s) [mirror %d/%d]...",
+                         zl_path_basename(cands[ci]), cand_tags[ci][0] ? cand_tags[ci] : "latest",
+                         ci + 1, cand_cnt);
+                if (logger) logger(msg, log_ctx);
+                if (hooks->http_download(cands[ci], pkg_path, hooks->ctx)) {
+                    snprintf(installed_tag, sizeof(installed_tag), "%s", cand_tags[ci]);
+                    snprintf(installed_prov, sizeof(installed_prov), "%s",
+                             strstr(cands[ci], "gitlab.com") ? "gitlab" : "github");
+                    dl_ok = true;
+                }
+            }
+            if (!dl_ok) {
+                if (logger) logger("[ERROR] Download failed across all mirrors. Check Local File... option if offline/private.", log_ctx);
+                zl_rm_tree(tmp_root);
+                return false;
+            }
         }
     }
 
@@ -872,7 +931,7 @@ bool zl_install_zucompleluxe(
         return false;
     }
 
-    bool full_mode = eff.full_game && !eff.is_lite;
+    bool full_mode = eff.full_game;
     const char *patch_slot = eff.is_lite ? "ZuCompleluxe-lite" : "ZuCompleluxe";
     bool split_ok = zl_split_staged_zucompleluxe(
         game_root, stage_dir, full_mode, patch_slot, "Zuma Compleluxe", logger, log_ctx
@@ -888,6 +947,12 @@ bool zl_install_zucompleluxe(
             zl_path_join(dst_layout, sizeof(dst_layout), pslot, "properties/layout.xml");
             zl_copy_file(po_layout, dst_layout);
         }
+    }
+
+    if (split_ok) {
+        zl_zc_write_installed_meta(
+            game_root, patch_slot, eff.is_lite, installed_tag,
+            full_mode, eff.target_w, eff.target_h, eff.official_spheres, installed_prov);
     }
 
     zl_rm_tree(tmp_root);

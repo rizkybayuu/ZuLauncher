@@ -33,6 +33,13 @@ static size_t          g_vfs_dir_count = 0;
 static char            g_overlay_mod[1024] = {0};
 static char            g_overlay_patch[1024] = {0};
 static char            g_overlay_userdata[1024] = {0};
+static int             g_suppress_zumatest_log = -1;
+
+static int is_zumatest_suppressed(void) {
+    if (g_suppress_zumatest_log >= 0) return g_suppress_zumatest_log;
+    const char *e = getenv("ZL_NO_ZUMATEST_LOG");
+    return (e && strcmp(e, "1") == 0) ? 1 : 0;
+}
 
 static void ascii_tolower_copy(char *dst, size_t cap, const char *src) {
     if (!dst || cap == 0) return;
@@ -265,6 +272,13 @@ void zc_vfs_set_overlay_layers(const char *mod_dir, const char *patch_dir, const
     pthread_mutex_unlock(&g_vfs_mtx);
 }
 
+void zc_vfs_set_suppress_zumatest_log(int suppress) {
+    pthread_mutex_lock(&g_vfs_mtx);
+    g_suppress_zumatest_log = suppress ? 1 : 0;
+    clear_vfs_cache_locked();
+    pthread_mutex_unlock(&g_vfs_mtx);
+}
+
 static int ci_starts_with_local(const char *s, const char *p) {
     size_t pl = strlen(p);
     for (size_t i = 0; i < pl; ++i) {
@@ -298,6 +312,9 @@ static int resolve_multi_layer(const char *root_dir, const char *rel_path, int w
                                char *out_abs, size_t out_cap) {
     char rel_buf[512];
     const char *rel = normalize_vfs_rel(rel_path, rel_buf, sizeof(rel_buf));
+    if (!want_dir && strcasecmp(rel, "zumatest.log") == 0 && is_zumatest_suppressed()) {
+        return 0;
+    }
 
     char mod_dir[1024], patch_dir[1024], ud_dir[1024];
     pthread_mutex_lock(&g_vfs_mtx);
@@ -345,6 +362,9 @@ int zc_vfs_resolve_write_path(const char *root_dir, const char *rel_path, char *
     if (!rel_path || !*rel_path || !out_abs || out_cap == 0) return 0;
     char rel_buf[512];
     const char *rel = normalize_vfs_rel(rel_path, rel_buf, sizeof(rel_buf));
+    if (strcasecmp(rel, "zumatest.log") == 0 && is_zumatest_suppressed()) {
+        return 0;
+    }
 
     char patch_dir[1024], ud_dir[1024];
     pthread_mutex_lock(&g_vfs_mtx);

@@ -7,7 +7,7 @@ public final class LauncherNative {
         System.loadLibrary("zulauncher");
     }
 
-    public static native void nativeInit(ZuLauncherActivity activity, String initialDir, boolean hasStoragePerm);
+    public static native void nativeInit(ZuLauncherActivity activity, String initialDir, String confDir, boolean hasStoragePerm);
     public static native void nativeSetStoragePerm(boolean hasStoragePerm);
     public static native void nativeSetTheme(int theme);
 
@@ -28,6 +28,7 @@ public final class LauncherNative {
     public static native void nativeSetGameDir(String dirPath);
     public static native void nativeBeginModSource(String path);
     public static native void nativeSetZcLocalPkg(String path);
+    public static native void nativePasteToken(String token);
 
     public static native boolean nativeIsBusy();
     public static native boolean nativeIsDirtyAndClear();

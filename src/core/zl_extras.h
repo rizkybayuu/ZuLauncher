@@ -35,7 +35,9 @@ typedef struct {
     char selected_mod[128];     /* "" = Vanilla Assets */
     char selected_patch[128];   /* "" = Vanilla Engine */
     bool share_vanilla_userdata;
+    bool use_zumatest_log;      /* Applies ONLY when root zumatest.log exists */
     int  theme;                 /* 0 = Dark, 1 = Light */
+    int  auto_update_mode;      /* 0 = Off, 1 = Always Ask, 2 = Update Automatically */
 } ZlConfig;
 
 void zl_extras_scan(const char *game_root, ZlExtrasCatalog *out);

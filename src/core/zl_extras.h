@@ -11,6 +11,17 @@ extern "C" {
 
 #define ZL_MAX_ITEMS 128
 
+#define ZL_THEME_DARK    0
+#define ZL_THEME_LIGHT   1
+#define ZL_THEME_SYSTEM  2
+
+#define ZL_SAFEGUARD_COUNT         5
+#define ZL_SAFE_REMOVE_ITEM        0 /* Confirm before removing Mod / Patch / Tool */
+#define ZL_SAFE_SEPARATE_ROOT      1 /* Confirm before separating / cleaning root ./ */
+#define ZL_SAFE_MOD_WITHOUT_PATCH  2 /* Warn when launching a Mod without a Patch */
+#define ZL_SAFE_SHARE_SAVES        3 /* Warn when enabling Share Vanilla Saves */
+#define ZL_SAFE_SOUND_ALERTS       4 /* Completion & warning alert sounds */
+
 typedef struct {
     char name[128];
     char dir_path[ZL_PATH_MAX];
@@ -36,7 +47,11 @@ typedef struct {
     char selected_patch[128];   /* "" = Vanilla Engine */
     bool share_vanilla_userdata;
     bool use_zumatest_log;      /* Applies ONLY when root zumatest.log exists */
-    int  theme;                 /* 0 = Dark, 1 = Light */
+    bool remember_selections;
+    bool auto_scroll_console;
+    bool minimize_on_launch;
+    bool warn_perm[ZL_SAFEGUARD_COUNT];
+    int  theme;                 /* 0 = Dark, 1 = Light, 2 = System Default */
     int  auto_update_mode;      /* 0 = Off, 1 = Always Ask, 2 = Update Automatically */
 } ZlConfig;
 

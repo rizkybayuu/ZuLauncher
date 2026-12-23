@@ -150,7 +150,11 @@ void zl_config_defaults(ZlConfig *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     cfg->share_vanilla_userdata = false;
     cfg->use_zumatest_log = true;
-    cfg->theme = 0;
+    cfg->remember_selections = true;
+    cfg->auto_scroll_console = true;
+    cfg->minimize_on_launch = false;
+    memset(cfg->warn_perm, 0, sizeof(cfg->warn_perm));
+    cfg->theme = ZL_THEME_SYSTEM;
     cfg->auto_update_mode = 1;
 }
 
@@ -188,8 +192,25 @@ bool zl_config_load(const char *game_root, ZlConfig *cfg) {
             cfg->share_vanilla_userdata = (atoi(v) != 0);
         } else if (strcmp(k, "UseZumaTestLog") == 0) {
             cfg->use_zumatest_log = (atoi(v) != 0);
+        } else if (strcmp(k, "RememberSelections") == 0) {
+            cfg->remember_selections = (atoi(v) != 0);
+        } else if (strcmp(k, "AutoScrollConsole") == 0) {
+            cfg->auto_scroll_console = (atoi(v) != 0);
+        } else if (strcmp(k, "MinimizeOnLaunch") == 0) {
+            cfg->minimize_on_launch = (atoi(v) != 0);
+        } else if (strcmp(k, "MuteRemovePerm") == 0) {
+            cfg->warn_perm[ZL_SAFE_REMOVE_ITEM] = (atoi(v) != 0);
+        } else if (strcmp(k, "MuteSeparatePerm") == 0) {
+            cfg->warn_perm[ZL_SAFE_SEPARATE_ROOT] = (atoi(v) != 0);
+        } else if (strcmp(k, "MuteModNoPatchPerm") == 0) {
+            cfg->warn_perm[ZL_SAFE_MOD_WITHOUT_PATCH] = (atoi(v) != 0);
+        } else if (strcmp(k, "MuteShareSavesPerm") == 0) {
+            cfg->warn_perm[ZL_SAFE_SHARE_SAVES] = (atoi(v) != 0);
+        } else if (strcmp(k, "MuteSoundAlertsPerm") == 0) {
+            cfg->warn_perm[ZL_SAFE_SOUND_ALERTS] = (atoi(v) != 0);
         } else if (strcmp(k, "Theme") == 0) {
-            cfg->theme = atoi(v);
+            int th = atoi(v);
+            cfg->theme = (th >= 0 && th <= 2) ? th : ZL_THEME_SYSTEM;
         } else if (strcmp(k, "AutoUpdateMode") == 0) {
             int m = atoi(v);
             cfg->auto_update_mode = (m >= 0 && m <= 2) ? m : 1;
@@ -217,6 +238,14 @@ bool zl_config_save(const char *game_root, const ZlConfig *cfg) {
         "SelectedPatch=%s\n"
         "ShareVanillaUserdata=%d\n"
         "UseZumaTestLog=%d\n"
+        "RememberSelections=%d\n"
+        "AutoScrollConsole=%d\n"
+        "MinimizeOnLaunch=%d\n"
+        "MuteRemovePerm=%d\n"
+        "MuteSeparatePerm=%d\n"
+        "MuteModNoPatchPerm=%d\n"
+        "MuteShareSavesPerm=%d\n"
+        "MuteSoundAlertsPerm=%d\n"
         "Theme=%d\n"
         "AutoUpdateMode=%d\n"
         "LastGameDir=%s\n",
@@ -224,6 +253,14 @@ bool zl_config_save(const char *game_root, const ZlConfig *cfg) {
         cfg->selected_patch,
         cfg->share_vanilla_userdata ? 1 : 0,
         cfg->use_zumatest_log ? 1 : 0,
+        cfg->remember_selections ? 1 : 0,
+        cfg->auto_scroll_console ? 1 : 0,
+        cfg->minimize_on_launch ? 1 : 0,
+        cfg->warn_perm[ZL_SAFE_REMOVE_ITEM] ? 1 : 0,
+        cfg->warn_perm[ZL_SAFE_SEPARATE_ROOT] ? 1 : 0,
+        cfg->warn_perm[ZL_SAFE_MOD_WITHOUT_PATCH] ? 1 : 0,
+        cfg->warn_perm[ZL_SAFE_SHARE_SAVES] ? 1 : 0,
+        cfg->warn_perm[ZL_SAFE_SOUND_ALERTS] ? 1 : 0,
         cfg->theme,
         cfg->auto_update_mode,
         cfg->last_game_dir[0] ? cfg->last_game_dir : game_root

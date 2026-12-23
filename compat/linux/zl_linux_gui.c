@@ -931,6 +931,41 @@ static void start_worker(ZlLinuxWorkKind kind, const char *title) {
     pthread_attr_destroy(&attr);
 }
 
+static int detect_system_dark_hint(void) {
+    const char *gtk = getenv("GTK_THEME");
+    if (gtk && strcasestr(gtk, "dark") != NULL) return 1;
+    if (gtk && strcasestr(gtk, "light") != NULL) return 0;
+    FILE *pp = popen("gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null", "r");
+    if (pp) {
+        char out[128] = {0};
+        if (fgets(out, sizeof(out), pp) != NULL) {
+            pclose(pp);
+            if (strstr(out, "prefer-dark") != NULL) return 1;
+            if (strstr(out, "prefer-light") != NULL) return 0;
+        } else {
+            pclose(pp);
+        }
+    }
+    const char *home = getenv("HOME");
+    if (home && home[0]) {
+        char kde[ZL_PATH_MAX];
+        snprintf(kde, sizeof(kde), "%s/.config/kdeglobals", home);
+        FILE *fp = fopen(kde, "r");
+        if (fp) {
+            char line[256];
+            while (fgets(line, sizeof(line), fp)) {
+                if (strncasecmp(line, "ColorScheme=", 12) == 0) {
+                    int is_d = (strcasestr(line + 12, "dark") != NULL) ? 1 : 0;
+                    fclose(fp);
+                    return is_d;
+                }
+            }
+            fclose(fp);
+        }
+    }
+    return 1;
+}
+
 static bool handle_pending_action_unlocked(void) {
     ZlPlatformAction act = g_ui.pending_action;
     g_ui.pending_action = ZL_ACTION_NONE;
@@ -950,7 +985,18 @@ static bool handle_pending_action_unlocked(void) {
             start_worker(WORK_INSTALL_ZC, "Installing ZuCompleluxe...");
             break;
         case ZL_ACTION_LAUNCH_GAME:
+            if (g_ui.cfg.minimize_on_launch && g_win) {
+                SDL_MinimizeWindow(g_win);
+            }
             start_worker(WORK_LAUNCH_GAME, "Running Zuma Deluxe...");
+            break;
+        case ZL_ACTION_TOGGLE_THEME:
+            if (g_ui.cfg.theme == ZL_THEME_SYSTEM) {
+                zl_ui_set_system_dark(&g_ui, detect_system_dark_hint() != 0);
+            }
+            g_main_dirty = 1;
+            g_modal_dirty = 1;
+            g_dirty = 1;
             break;
         case ZL_ACTION_VERIFY_REPO_AUTH:
             spawn_linux_async(1, g_ui.pending_prov);
@@ -1273,6 +1319,7 @@ int main(int argc, char **argv) {
     char init_dir[ZL_PATH_MAX];
     pick_initial_game_dir(cli_dir, init_dir, sizeof(init_dir));
     zl_ui_init(&g_ui, init_dir);
+    zl_ui_set_system_dark(&g_ui, detect_system_dark_hint() != 0);
     g_ui.has_storage_perm = true;
     if (cli_light) g_ui.cfg.theme = 1;
     if (cli_modal) {
@@ -1299,7 +1346,7 @@ int main(int argc, char **argv) {
     }
 
     if (cli_screenshot && cli_screenshot[0]) {
-        const ZlThemePalette *pal = zl_ui_palette(g_ui.cfg.theme);
+        const ZlThemePalette *pal = zl_ui_palette_for(&g_ui);
         int sw = 780, sh = 756;
         bool shot_modal = zl_ui_get_modal_spec(&g_ui, NULL, NULL, 0, &sw, &sh);
         uint32_t bg_hex = shot_modal ? pal->bar_bg : pal->workspace_bg;
@@ -1662,7 +1709,7 @@ int main(int argc, char **argv) {
         }
 
         if (g_dirty || g_main_dirty || g_modal_dirty || g_main_warmup_frames > 0 || g_modal_warmup_frames > 0 || g_worker_active || g_ui.copy_log_ticks > 0) {
-            const ZlThemePalette *pal = zl_ui_palette(g_ui.cfg.theme);
+            const ZlThemePalette *pal = zl_ui_palette_for(&g_ui);
             float cr = (float)((pal->workspace_bg >> 24) & 0xFFu) / 255.0f;
             float cg = (float)((pal->workspace_bg >> 16) & 0xFFu) / 255.0f;
             float cb = (float)((pal->workspace_bg >>  8) & 0xFFu) / 255.0f;

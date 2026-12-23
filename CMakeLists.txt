@@ -81,6 +81,7 @@ target_link_options(ZuLauncher PRIVATE
 target_link_libraries(ZuLauncher PRIVATE
     user32
     gdi32
+    advapi32
     comctl32
     comdlg32
     ole32

@@ -31,7 +31,8 @@ typedef enum {
     ZL_MODAL_COFFEE,
     ZL_MODAL_PROGRESS,
     ZL_MODAL_ABOUT,
-    ZL_MODAL_DELETE_CONFIRM
+    ZL_MODAL_DELETE_CONFIRM,
+    ZL_MODAL_SAFEGUARD
 } ZlModalKind;
 
 typedef enum {
@@ -91,11 +92,37 @@ typedef struct {
     /* Modal dropdown / draft controls */
     int                 open_zc_combo;       /* 0=none, 1=Resolution, 2=Ball Spheres */
     int                 zc_res_preset;       /* 0=640x480, 1=1200x675, 2=Custom */
-    int                 open_pref_combo;     /* 0=none, 1=Theme, 2=Auto-Update */
-    int                 pref_draft_theme;
+    int                 open_pref_combo;     /* 0=none, 1=Theme, 2=Auto-Update, 3=Safeguard Rule */
+    int                 pref_draft_theme;    /* 0=Dark, 1=Light, 2=System Default */
     int                 pref_draft_upd;
+    bool                pref_draft_remember;
+    bool                pref_draft_autoscroll;
+    bool                pref_draft_min_launch;
     bool                pref_draft_share_saves;
     bool                pref_draft_use_ztl;
+    bool                pref_draft_warn_sess[ZL_SAFEGUARD_COUNT];
+    bool                pref_draft_warn_perm[ZL_SAFEGUARD_COUNT];
+    int                 pref_sel_safeguard;
+
+    /* System theme & session safeguards */
+    bool                system_dark;
+    bool                warn_session[ZL_SAFEGUARD_COUNT];
+    bool                pending_beep;
+    bool                pending_beep_warn;
+
+    /* Safeguard / confirmation modal state */
+    int                 safe_id;
+    int                 safe_flow;           /* 1=RemoveItem, 2=SeparateRoot, 3=LaunchModNoPatch, 4=EnableShareSaves */
+    bool                safe_is_danger;
+    char                safe_title[96];
+    char                safe_header[128];
+    char                safe_path_box[256];
+    char                safe_body[512];
+    char                safe_ok_lbl[48];
+    char                safe_cancel_lbl[48];
+    float               safe_ok_w;
+    bool                safe_chk_session;
+    bool                safe_chk_perm;
 
     /* Scroll offsets for dual rectangular panes & Diagnostic Console */
     float               mods_scroll_y;
@@ -190,6 +217,10 @@ void zl_ui_refresh(ZlUiState *st);
 void zl_ui_push_log(ZlUiState *st, const char *line);
 void zl_ui_begin_mod_source(ZlUiState *st, const char *source_path);
 const ZlThemePalette *zl_ui_palette(int theme);
+void zl_ui_set_system_dark(ZlUiState *st, bool is_dark);
+bool zl_ui_is_dark(const ZlUiState *st);
+const ZlThemePalette *zl_ui_palette_for(const ZlUiState *st);
+bool zl_ui_safeguard_is_muted(const ZlUiState *st, int safe_id);
 
 /* Platform-agnostic Clay UI construction (must be wrapped in Clay_BeginLayout / Clay_EndLayout). */
 void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointer_x, float pointer_y, bool pointer_down, float wheel_delta);

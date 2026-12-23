@@ -657,6 +657,32 @@ int main(void) {
         printf("[TEST 10] ZuCompleluxe (Full) v0.8.2 public JSON parse PASSED (%s)!\n", ri_full.asset_name);
     }
 
+    /* 11. System Default theme, behavior toggles & permanent safeguard mute INI round-trip */
+    {
+        char cfg_dir[ZL_PATH_MAX];
+        zl_path_join(cfg_dir, sizeof(cfg_dir), root_tmp, "cfg_rt");
+        assert(zl_mkdir_p(cfg_dir));
+        ZlConfig c1, c2;
+        zl_config_defaults(&c1);
+        assert(c1.theme == ZL_THEME_SYSTEM);
+        assert(c1.remember_selections && c1.auto_scroll_console && !c1.minimize_on_launch);
+        c1.theme = ZL_THEME_SYSTEM;
+        c1.remember_selections = false;
+        c1.auto_scroll_console = false;
+        c1.minimize_on_launch = true;
+        c1.warn_perm[ZL_SAFE_REMOVE_ITEM] = true;
+        c1.warn_perm[ZL_SAFE_SHARE_SAVES] = true;
+        c1.warn_perm[ZL_SAFE_SOUND_ALERTS] = true;
+        assert(zl_config_save(cfg_dir, &c1));
+        assert(zl_config_load(cfg_dir, &c2));
+        assert(c2.theme == ZL_THEME_SYSTEM);
+        assert(!c2.remember_selections && !c2.auto_scroll_console && c2.minimize_on_launch);
+        assert(c2.warn_perm[ZL_SAFE_REMOVE_ITEM] && !c2.warn_perm[ZL_SAFE_SEPARATE_ROOT]);
+        assert(!c2.warn_perm[ZL_SAFE_MOD_WITHOUT_PATCH] && c2.warn_perm[ZL_SAFE_SHARE_SAVES]);
+        assert(c2.warn_perm[ZL_SAFE_SOUND_ALERTS]);
+        printf("[TEST 11] System Default theme, behavior flags & safeguard INI round-trip PASSED!\n");
+    }
+
     zl_rm_tree(root_tmp);
     printf("=== ALL CORE TESTS PASSED ===\n");
     return 0;

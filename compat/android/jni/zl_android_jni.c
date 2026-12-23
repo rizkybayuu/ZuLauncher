@@ -548,7 +548,7 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSetTheme(
     JNIEnv *env, jclass cls, jint theme) {
     (void)env; (void)cls;
     pthread_mutex_lock(&s_ui_mtx);
-    s_ui.cfg.theme = (theme == 1) ? 1 : 0;
+    zl_ui_set_system_dark(&s_ui, theme == 0);
     s_dirty = true;
     pthread_mutex_unlock(&s_ui_mtx);
 }
@@ -653,7 +653,7 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeRenderFrame(JNIEnv *env, jcl
     if (!s_window) return;
 
     pthread_mutex_lock(&s_ui_mtx);
-    const ZlThemePalette *pal = zl_ui_palette(s_ui.cfg.theme);
+    const ZlThemePalette *pal = zl_ui_palette_for(&s_ui);
     float cr = (float)((pal->workspace_bg >> 24) & 0xFFu) / 255.0f;
     float cg = (float)((pal->workspace_bg >> 16) & 0xFFu) / 255.0f;
     float cb = (float)((pal->workspace_bg >>  8) & 0xFFu) / 255.0f;

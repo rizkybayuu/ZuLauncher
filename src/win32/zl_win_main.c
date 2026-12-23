@@ -119,6 +119,22 @@ static void init_fonts(void) {
     }
 }
 
+static bool is_system_dark_mode(void) {
+    HKEY hKey = NULL;
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    if (RegOpenKeyExA(HKEY_CURRENT_USER,
+                      "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                      0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        LONG rc = RegQueryValueExA(hKey, "AppsUseLightTheme", NULL, NULL, (LPBYTE)&value, &size);
+        RegCloseKey(hKey);
+        if (rc == ERROR_SUCCESS) {
+            return (value == 0);
+        }
+    }
+    return true;
+}
+
 static void update_titlebar_theme(HWND hwnd, bool is_dark) {
     typedef HRESULT (WINAPI *PFN_DwmSet)(HWND, DWORD, LPCVOID, DWORD);
     static HMODULE s_hDwm = NULL;
@@ -214,7 +230,7 @@ static void render_clay_to_dib(int w, int h, bool pointer_down_state, bool is_mo
         }
     }
 
-    const ZlThemePalette *pal = zl_ui_palette(g_app.ui.cfg.theme);
+    const ZlThemePalette *pal = zl_ui_palette_for(&g_app.ui);
     uint32_t bg_hex = is_modal ? pal->bar_bg : pal->workspace_bg;
     RECT full_rc = { 0, 0, w, h };
     HBRUSH bg_br = CreateSolidBrush(RGB((bg_hex >> 24) & 0xFF, (bg_hex >> 16) & 0xFF, (bg_hex >> 8) & 0xFF));
@@ -671,7 +687,7 @@ static void dispatch_win32_click(HWND hwnd, int rw, int rh, float mx, float my, 
 static LRESULT CALLBACK ModalWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE:
-            update_titlebar_theme(hwnd, g_app.ui.cfg.theme == 0);
+            update_titlebar_theme(hwnd, zl_ui_is_dark(&g_app.ui));
             return 0;
         case WM_CLOSE:
             zl_ui_close_modal(&g_app.ui);
@@ -766,7 +782,7 @@ static void sync_modal_window_win32(HWND main_hwnd) {
         return;
     }
     if (g_app.modal_hwnd && kind == g_app.modal_kind && strcmp(ttl, g_app.modal_title) == 0) {
-        update_titlebar_theme(g_app.modal_hwnd, g_app.ui.cfg.theme == 0);
+        update_titlebar_theme(g_app.modal_hwnd, zl_ui_is_dark(&g_app.ui));
         return;
     }
     if (g_app.modal_hwnd) {
@@ -822,6 +838,11 @@ static void sync_modal_window_win32(HWND main_hwnd) {
 }
 
 static void process_pending_ui_action(HWND hwnd) {
+    if (g_app.ui.pending_beep) {
+        bool warn = g_app.ui.pending_beep_warn;
+        g_app.ui.pending_beep = false;
+        MessageBeep(warn ? MB_ICONEXCLAMATION : MB_OK);
+    }
     ZlPlatformAction act = g_app.ui.pending_action;
     g_app.ui.pending_action = ZL_ACTION_NONE;
     if (act == ZL_ACTION_NONE) return;
@@ -858,15 +879,21 @@ static void process_pending_ui_action(HWND hwnd) {
             start_worker(WORK_INSTALL_ZC, "Installing ZuCompleluxe...");
             break;
         case ZL_ACTION_LAUNCH_GAME:
+            if (g_app.ui.cfg.minimize_on_launch && g_app.hwnd) {
+                ShowWindow(g_app.hwnd, SW_MINIMIZE);
+            }
             start_worker(WORK_LAUNCH_GAME, "Running Zuma Deluxe...");
             break;
         case ZL_ACTION_TOGGLE_THEME:
+            if (g_app.ui.cfg.theme == ZL_THEME_SYSTEM) {
+                zl_ui_set_system_dark(&g_app.ui, is_system_dark_mode());
+            }
             if (g_app.hwnd) {
-                update_titlebar_theme(g_app.hwnd, g_app.ui.cfg.theme == 0);
+                update_titlebar_theme(g_app.hwnd, zl_ui_is_dark(&g_app.ui));
                 InvalidateRect(g_app.hwnd, NULL, FALSE);
             }
             if (g_app.modal_hwnd) {
-                update_titlebar_theme(g_app.modal_hwnd, g_app.ui.cfg.theme == 0);
+                update_titlebar_theme(g_app.modal_hwnd, zl_ui_is_dark(&g_app.ui));
                 InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
             }
             break;
@@ -986,7 +1013,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)hIcon);
                 SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIcon);
             }
-            update_titlebar_theme(hwnd, g_app.ui.cfg.theme == 0);
+            update_titlebar_theme(hwnd, zl_ui_is_dark(&g_app.ui));
             return 0;
         }
         case WM_DROPFILES: {
@@ -1162,6 +1189,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             return 0;
         }
+        case WM_SETTINGCHANGE:
+            zl_ui_set_system_dark(&g_app.ui, is_system_dark_mode());
+            update_titlebar_theme(hwnd, zl_ui_is_dark(&g_app.ui));
+            if (g_app.modal_hwnd) {
+                update_titlebar_theme(g_app.modal_hwnd, zl_ui_is_dark(&g_app.ui));
+                InvalidateRect(g_app.modal_hwnd, NULL, FALSE);
+            }
+            g_app.dirty = true;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
         case WM_ZL_WORKER_DONE: {
             if (g_app.worker_thread) {
                 CloseHandle(g_app.worker_thread);
@@ -1189,6 +1226,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 zl_ui_push_log(&g_app.ui, ok ? "[DONE] ZuPather ready in extras/tools/ZuPather/." : "[FAIL] ZuPather download failed.");
             } else if (kind == WORK_INSTALL_FEATURED) {
                 zl_ui_push_log(&g_app.ui, ok ? "[DONE] Partnered package installed into extras/." : "[FAIL] Partnered package install failed.");
+            }
+            if (!zl_ui_safeguard_is_muted(&g_app.ui, ZL_SAFE_SOUND_ALERTS)) {
+                MessageBeep(ok ? MB_OK : MB_ICONEXCLAMATION);
             }
             g_app.dirty = true;
             sync_modal_window_win32(hwnd);
@@ -1326,6 +1366,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     Clay_SetCurrentContext(g_app.main_clay_ctx);
 
     zl_ui_init(&g_app.ui, cli_dir[0] ? cli_dir : self_dir);
+    zl_ui_set_system_dark(&g_app.ui, is_system_dark_mode());
 
     if (cli_shot[0]) {
         render_clay_to_dib(780, 756, false, false);

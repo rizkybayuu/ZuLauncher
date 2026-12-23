@@ -42,7 +42,7 @@
 #define ZL_WEB_ZP                 "https://rizkybayuu.github.io/projects/ZuPather"
 #define ZL_CATALOG_LOCAL_REL      "extras/catalog.json"
 #define ZL_CATALOG_URL_GH         "https://rizkybayuu.github.io/projects/ZuLauncher/catalog.json"
-#define ZL_CATALOG_URL_GL         "https://rizkybayuu.gitlab.io/projects/ZuLauncher/catalog.json"
+#define ZL_ZULUXER_REPO           "rizkybayuu/ZuLuxer"
 #define ZL_GITHUB_DEV_URL         "https://github.com/rizkybayuu"
 #define ZL_GITLAB_DEV_URL         "https://gitlab.com/rizkybayuu"
 

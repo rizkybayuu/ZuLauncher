@@ -854,7 +854,14 @@ static void *worker_thread_main(void *arg) {
     } else if (wa->kind == WORK_DL_ZUPATHER) {
         ok = zl_download_zupather(wa->game_root, &wa->zp_copy, &wa->auth_copy, &s_linux_http, linux_log_cb, NULL);
     } else if (wa->kind == WORK_INSTALL_FEATURED) {
-        ok = zl_featured_install_entry(wa->game_root, &wa->feat_entry, &wa->auth_copy, &s_linux_http, linux_log_cb, NULL);
+        ZlZcPlatformHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.http_get = linux_http_get;
+        hooks.http_download = linux_http_download;
+        hooks.run_patcher = linux_run_zc_patcher;
+        hooks.http = &s_linux_http;
+        hooks.auth = &wa->auth_copy;
+        ok = zl_featured_install_entry(wa->game_root, &wa->feat_entry, &wa->auth_copy, &s_linux_http, &hooks, linux_log_cb, NULL);
     }
 
     pthread_mutex_lock(&g_ui_mtx);

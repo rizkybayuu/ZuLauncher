@@ -624,8 +624,16 @@ static DWORD WINAPI worker_proc(LPVOID param) {
         ok = zl_download_zupather(g_app.ui.game_root, &g_app.ui.zupather, &g_app.ui.auth,
                                   zl_win_http_transport(), win_log_forward, NULL);
     } else if (kind == WORK_INSTALL_FEATURED) {
+        ZlZcPlatformHooks hooks = {
+            .http_get = zl_win_http_get,
+            .http_download = zl_win_http_download,
+            .run_patcher = win_run_zc_patcher,
+            .http = zl_win_http_transport(),
+            .auth = &g_app.ui.auth,
+            .ctx = NULL
+        };
         ok = zl_featured_install_entry(g_app.ui.game_root, &g_app.pending_feat_entry, &g_app.ui.auth,
-                                       zl_win_http_transport(), win_log_forward, NULL);
+                                       zl_win_http_transport(), &hooks, win_log_forward, NULL);
     }
 
     if (g_app.hwnd) {

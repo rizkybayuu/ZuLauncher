@@ -760,61 +760,57 @@ bool zl_install_zucompleluxe(
         }
         snprintf(pkg_path, sizeof(pkg_path), "%s", eff.local_pkg_path);
     } else {
-        /* Try authenticated release download first when ZlHttpTransport is supplied */
+        /* Try direct GitHub/GitLab API release download first when ZlHttpTransport is supplied */
         bool handled_via_auth_dl = false;
         if (hooks->http && hooks->http->request_mem && hooks->http->download_file) {
-            bool has_priv = hooks->auth && ((hooks->auth->gh_connected && hooks->auth->gh_repo_ok) ||
-                                            (hooks->auth->gl_connected && hooks->auth->gl_repo_ok));
-            if (eff.is_lite || has_priv) {
-                const char *provs[2];
-                int p_ids[2];
-                if (hooks->auth && hooks->auth->gl_connected && hooks->auth->gl_repo_ok &&
-                    !(hooks->auth->gh_connected && hooks->auth->gh_repo_ok)) {
-                    provs[0] = eff.is_lite ? ZL_GL_LITE_LIST : ZL_GL_FULL_LIST; p_ids[0] = ZL_PROV_GITLAB;
-                    provs[1] = eff.is_lite ? ZL_GH_LITE_LATEST : ZL_GH_FULL_LATEST; p_ids[1] = ZL_PROV_GITHUB;
-                } else {
-                    provs[0] = eff.is_lite ? ZL_GH_LITE_LATEST : ZL_GH_FULL_LATEST; p_ids[0] = ZL_PROV_GITHUB;
-                    provs[1] = eff.is_lite ? ZL_GL_LITE_LIST : ZL_GL_FULL_LIST; p_ids[1] = ZL_PROV_GITLAB;
+            const char *provs[2];
+            int p_ids[2];
+            if (hooks->auth && hooks->auth->gl_connected && hooks->auth->gl_repo_ok &&
+                !(hooks->auth->gh_connected && hooks->auth->gh_repo_ok)) {
+                provs[0] = eff.is_lite ? ZL_GL_LITE_LIST : ZL_GL_FULL_LIST; p_ids[0] = ZL_PROV_GITLAB;
+                provs[1] = eff.is_lite ? ZL_GH_LITE_LATEST : ZL_GH_FULL_LATEST; p_ids[1] = ZL_PROV_GITHUB;
+            } else {
+                provs[0] = eff.is_lite ? ZL_GH_LITE_LATEST : ZL_GH_FULL_LATEST; p_ids[0] = ZL_PROV_GITHUB;
+                provs[1] = eff.is_lite ? ZL_GL_LITE_LIST : ZL_GL_FULL_LIST; p_ids[1] = ZL_PROV_GITLAB;
+            }
+            for (int pi = 0; pi < 2 && !handled_via_auth_dl; ++pi) {
+                char ahdr[600] = { 0 };
+                bool ha = hooks->auth && zl_repo_auth_format_header(hooks->auth, p_ids[pi], false, ahdr, sizeof(ahdr));
+                const char *acc = (p_ids[pi] == ZL_PROV_GITLAB) ? "Accept: application/json" : "Accept: application/vnd.github+json";
+                char *jb = NULL; size_t jl = 0; long hcode = 0;
+                if (!hooks->http->request_mem(provs[pi], ha ? ahdr : NULL, acc, &hcode, &jb, &jl, hooks->http->ctx) || !jb || hcode < 200 || hcode >= 300) {
+                    if (p_ids[pi] == ZL_PROV_GITLAB && ha && hcode == 401) {
+                        free(jb); jb = NULL; jl = 0;
+                        zl_repo_auth_format_header(hooks->auth, p_ids[pi], true, ahdr, sizeof(ahdr));
+                        hooks->http->request_mem(provs[pi], ahdr, acc, &hcode, &jb, &jl, hooks->http->ctx);
+                    }
                 }
-                for (int pi = 0; pi < 2 && !handled_via_auth_dl; ++pi) {
-                    char ahdr[600] = { 0 };
-                    bool ha = hooks->auth && zl_repo_auth_format_header(hooks->auth, p_ids[pi], false, ahdr, sizeof(ahdr));
-                    const char *acc = (p_ids[pi] == ZL_PROV_GITLAB) ? "Accept: application/json" : "Accept: application/vnd.github+json";
-                    char *jb = NULL; size_t jl = 0; long hcode = 0;
-                    if (!hooks->http->request_mem(provs[pi], ha ? ahdr : NULL, acc, &hcode, &jb, &jl, hooks->http->ctx) || !jb || hcode < 200 || hcode >= 300) {
-                        if (p_ids[pi] == ZL_PROV_GITLAB && ha && hcode == 401) {
-                            free(jb); jb = NULL; jl = 0;
-                            zl_repo_auth_format_header(hooks->auth, p_ids[pi], true, ahdr, sizeof(ahdr));
-                            hooks->http->request_mem(provs[pi], ahdr, acc, &hcode, &jb, &jl, hooks->http->ctx);
+                if (jb && hcode >= 200 && hcode < 300) {
+                    ZlReleaseInfo rinfo;
+                    if (zl_parse_release_json(jb, p_ids[pi], ZL_APP_ZUCOMPLELUXE, eff.is_lite, zl_current_target_os(), true, &rinfo)) {
+                        const char *bn = rinfo.asset_name[0] ? rinfo.asset_name : zl_path_basename(rinfo.browser_url);
+                        zl_path_join(pkg_path, sizeof(pkg_path), tmp_root, bn);
+                        if (logger) {
+                            char msg[512];
+                            snprintf(msg, sizeof(msg), "[NET] Downloading %s (%s) from %s...",
+                                     bn, rinfo.tag, (p_ids[pi] == ZL_PROV_GITLAB) ? "GitLab" : "GitHub");
+                            logger(msg, log_ctx);
+                        }
+                        if (zl_download_release_asset(&rinfo, hooks->auth, hooks->http, pkg_path, logger, log_ctx)) {
+                            snprintf(installed_tag, sizeof(installed_tag), "%s", rinfo.tag);
+                            snprintf(installed_prov, sizeof(installed_prov), "%s",
+                                     (p_ids[pi] == ZL_PROV_GITLAB) ? "gitlab" : "github");
+                            handled_via_auth_dl = true;
                         }
                     }
-                    if (jb && hcode >= 200 && hcode < 300) {
-                        ZlReleaseInfo rinfo;
-                        if (zl_parse_release_json(jb, p_ids[pi], ZL_APP_ZUCOMPLELUXE, eff.is_lite, zl_current_target_os(), true, &rinfo)) {
-                            const char *bn = rinfo.asset_name[0] ? rinfo.asset_name : zl_path_basename(rinfo.browser_url);
-                            zl_path_join(pkg_path, sizeof(pkg_path), tmp_root, bn);
-                            if (logger) {
-                                char msg[512];
-                                snprintf(msg, sizeof(msg), "[NET] Downloading %s (%s) from %s...",
-                                         bn, rinfo.tag, (p_ids[pi] == ZL_PROV_GITLAB) ? "GitLab" : "GitHub");
-                                logger(msg, log_ctx);
-                            }
-                            if (zl_download_release_asset(&rinfo, hooks->auth, hooks->http, pkg_path, logger, log_ctx)) {
-                                snprintf(installed_tag, sizeof(installed_tag), "%s", rinfo.tag);
-                                snprintf(installed_prov, sizeof(installed_prov), "%s",
-                                         (p_ids[pi] == ZL_PROV_GITLAB) ? "gitlab" : "github");
-                                handled_via_auth_dl = true;
-                            }
-                        }
-                    }
-                    free(jb);
                 }
+                free(jb);
             }
         }
         if (!handled_via_auth_dl) {
             if (!hooks->http_get || !hooks->http_download) {
                 if (!eff.is_lite && logger) {
-                    logger("[ERROR] ZuCompleluxe Full repo is private. Connect GitHub/GitLab or select Local File...", log_ctx);
+                    logger("[ERROR] Could not locate downloadable ZuCompleluxe archive online. Check connection or use Local File...", log_ctx);
                 }
                 zl_rm_tree(tmp_root);
                 return false;
@@ -874,7 +870,7 @@ bool zl_install_zucompleluxe(
             if (cand_cnt == 0) {
                 if (!eff.is_lite) {
                     if (logger) {
-                        logger("[ERROR] ZuCompleluxe Full repo is private. Connect to GitHub/GitLab or use Local File...", log_ctx);
+                        logger("[ERROR] Could not locate downloadable ZuCompleluxe archive online. Check connection or use Local File...", log_ctx);
                     }
                 } else {
                     if (logger) logger("[ERROR] Could not locate downloadable ZuCompleluxe-lite archive online.", log_ctx);
@@ -900,7 +896,7 @@ bool zl_install_zucompleluxe(
                 }
             }
             if (!dl_ok) {
-                if (logger) logger("[ERROR] Download failed across all mirrors. Check Local File... option if offline/private.", log_ctx);
+                if (logger) logger("[ERROR] Download failed across all mirrors. Check Local File... option if offline.", log_ctx);
                 zl_rm_tree(tmp_root);
                 return false;
             }
@@ -953,6 +949,73 @@ bool zl_install_zucompleluxe(
         zl_zc_write_installed_meta(
             game_root, patch_slot, eff.is_lite, installed_tag,
             full_mode, eff.target_w, eff.target_h, eff.official_spheres, installed_prov);
+    }
+
+    zl_rm_tree(tmp_root);
+    return split_ok;
+}
+
+bool zl_install_patcher_package_to_slots(
+    const char *game_root,
+    const char *pkg_path,
+    const char *patch_slot,
+    const char *mod_slot,
+    const ZlZcPlatformHooks *hooks,
+    zl_log_fn logger,
+    void *log_ctx
+) {
+    if (!game_root || !game_root[0] || !pkg_path || !pkg_path[0] || !hooks || !hooks->run_patcher) {
+        return false;
+    }
+    const char *p_slot = (patch_slot && patch_slot[0]) ? patch_slot : "ZuLuxer";
+    const char *m_slot = (mod_slot && mod_slot[0]) ? mod_slot : p_slot;
+
+    char tmp_root[ZL_PATH_MAX], stage_dir[ZL_PATH_MAX];
+    zl_path_join(tmp_root, sizeof(tmp_root), game_root, "extras/.installer_tmp_feat");
+    zl_path_join(stage_dir, sizeof(stage_dir), tmp_root, "stage");
+    zl_rm_tree(tmp_root);
+    zl_mkdir_p(stage_dir);
+
+    char exe_path[ZL_PATH_MAX] = { 0 }, assets_dir[ZL_PATH_MAX] = { 0 };
+    if (!zl_unpack_zucompleluxe_package(pkg_path, tmp_root, exe_path, sizeof(exe_path),
+                                        assets_dir, sizeof(assets_dir), logger, log_ctx)) {
+        zl_rm_tree(tmp_root);
+        return false;
+    }
+
+    if (logger) logger("[STAGE] Preparing isolated copy of Vanilla Zuma...", log_ctx);
+    ZlStageVanillaCtx sc = { game_root, stage_dir, true };
+    if (zl_walk_dir(game_root, stage_vanilla_cb, &sc) != 0 || !sc.ok) {
+        if (logger) logger("[ERROR] Failed preparing isolated staging copy.", log_ctx);
+        zl_rm_tree(tmp_root);
+        return false;
+    }
+
+    ZlZcInstallOpts eff;
+    memset(&eff, 0, sizeof(eff));
+    eff.full_game = true;
+    eff.is_lite = false;
+    eff.target_w = 1200;
+    eff.target_h = 675;
+
+    if (logger) logger("[PATCH] Running partnered patcher inside isolated staging...", log_ctx);
+    bool patched = hooks->run_patcher(exe_path[0] ? exe_path : pkg_path, assets_dir, stage_dir, &eff, logger, log_ctx);
+    if (!patched) {
+        if (logger) logger("[ERROR] Partnered patcher failed in staging.", log_ctx);
+        zl_rm_tree(tmp_root);
+        return false;
+    }
+
+    bool split_ok = zl_split_staged_zucompleluxe(game_root, stage_dir, true, p_slot, m_slot, logger, log_ctx);
+    if (split_ok && assets_dir[0]) {
+        char po_layout[ZL_PATH_MAX];
+        if (zl_resolve_ci_file(assets_dir, "patch-only/properties/layout.xml", po_layout, sizeof(po_layout))) {
+            char pbase[ZL_PATH_MAX], pslot[ZL_PATH_MAX], dst_layout[ZL_PATH_MAX];
+            zl_path_join(pbase, sizeof(pbase), game_root, ZL_PATCH_REL);
+            zl_path_join(pslot, sizeof(pslot), pbase, p_slot);
+            zl_path_join(dst_layout, sizeof(dst_layout), pslot, "properties/layout.xml");
+            zl_copy_file(po_layout, dst_layout);
+        }
     }
 
     zl_rm_tree(tmp_root);

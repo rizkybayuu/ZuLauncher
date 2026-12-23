@@ -8,7 +8,24 @@
       "tier": "official",
       "kind": "zucompleluxe",
       "slot_name": "ZuCompleluxe",
+      "mod_slot_name": "Zuma Compleluxe",
+      "github_repo": "rizkybayuu/ZuCompleluxe",
+      "gitlab_repo": "rizkybayuu/ZuCompleluxe",
       "homepage_url": "https://rizkybayuu.github.io/projects/ZuCompleluxe",
+      "coming_soon": false,
+      "enabled": true
+    },
+    {
+      "id": "zuluxer",
+      "title": "ZuLuxer / Zuma Luxor Enhanced",
+      "description": "Zuma Luxor Enhanced - Luxor-inspired total conversion & engine patcher (GitHub & GitLab).",
+      "tier": "partnered",
+      "kind": "patcher",
+      "slot_name": "ZuLuxer",
+      "mod_slot_name": "Zuma Luxor Enhanced",
+      "github_repo": "rizkybayuu/ZuLuxer",
+      "gitlab_repo": "rizkybayuu/ZuLuxer",
+      "coming_soon": true,
       "enabled": true
     }
   ]

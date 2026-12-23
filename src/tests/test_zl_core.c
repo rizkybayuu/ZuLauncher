@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "zl_extras.h"
 #include "zl_archive.h"
+#include "zl_featured.h"
 #include "zl_fs.h"
 #include "zl_migrator.h"
 #include "zl_mod_installer.h"
@@ -589,6 +590,71 @@ int main(void) {
         zl_path_join(del_p, sizeof(del_p), out_assets, "full-game/levels/levels.xml");
         assert(zl_file_exists(del_p));
         printf("[TEST 8b] ZuCompleluxe-lite.exe ZCZL .zdll + RCDATA (Full-Game + Patch-Only) unpacked cleanly!\n");
+    }
+
+    /* 9. Featured catalog defaults (ZuCompleluxe + ZuLuxer Coming Soon) & dynamic merge */
+    {
+        ZlFeaturedCatalog fcat;
+        zl_featured_init_defaults(&fcat);
+        assert(fcat.count == 2);
+        assert(strcmp(fcat.items[0].id, "zucompleluxe") == 0);
+        assert(fcat.items[0].tier == ZL_TIER_OFFICIAL && !fcat.items[0].coming_soon);
+        assert(strcmp(fcat.items[1].id, "zuluxer") == 0);
+        assert(fcat.items[1].tier == ZL_TIER_PARTNERED && fcat.items[1].kind == ZL_FEAT_PATCHER);
+        assert(fcat.items[1].coming_soon == true);
+        assert(strcmp(fcat.items[1].github_repo, "rizkybayuu/ZuLuxer") == 0);
+        assert(strcmp(fcat.items[1].gitlab_repo, "rizkybayuu/ZuLuxer") == 0);
+
+        const char *patch_json =
+            "{\"schema\":1,\"entries\":["
+            "{\"id\":\"zuluxer\",\"coming_soon\":false,\"slot_name\":\"ZuLuxer\"},"
+            "{\"id\":\"partner3\",\"title\":\"Custom Partner Mod\",\"tier\":\"partnered\",\"kind\":\"mod\",\"slot_name\":\"Custom Partner\"}"
+            "]}";
+        assert(zl_featured_merge_json(&fcat, patch_json));
+        assert(fcat.count == 3);
+        assert(fcat.items[1].coming_soon == false);
+        assert(strcmp(fcat.items[2].id, "partner3") == 0 && fcat.items[2].tier == ZL_TIER_PARTNERED && fcat.items[2].kind == ZL_FEAT_MOD);
+        printf("[TEST 9] Featured catalog (ZuCompleluxe + ZuLuxer Coming Soon + dynamic partner merge) PASSED!\n");
+    }
+
+    /* 10. ZuCompleluxe (Full) public v0.8.2 release JSON parsing */
+    {
+        const char *gh_full_json =
+            "{"
+            "  \"tag_name\": \"v0.8.2\","
+            "  \"html_url\": \"https://github.com/rizkybayuu/ZuCompleluxe/releases/tag/v0.8.2\","
+            "  \"assets\": ["
+            "    {"
+            "      \"id\": 2001,"
+            "      \"url\": \"https://api.github.com/repos/rizkybayuu/ZuCompleluxe/releases/assets/2001\","
+            "      \"name\": \"ZuCompleluxe-v0.8.2-windows-x86-32bit.zip\","
+            "      \"uploader\": { \"login\": \"rizkybayuu\", \"id\": 1 },"
+            "      \"browser_download_url\": \"https://github.com/rizkybayuu/ZuCompleluxe/releases/download/v0.8.2/ZuCompleluxe-v0.8.2-windows-x86-32bit.zip\""
+            "    },"
+            "    {"
+            "      \"id\": 2002,"
+            "      \"url\": \"https://api.github.com/repos/rizkybayuu/ZuCompleluxe/releases/assets/2002\","
+            "      \"name\": \"ZuCompleluxe-v0.8.2-android-arm64-v8a_x86_64-64bit.zip\","
+            "      \"uploader\": { \"login\": \"rizkybayuu\", \"id\": 1 },"
+            "      \"browser_download_url\": \"https://github.com/rizkybayuu/ZuCompleluxe/releases/download/v0.8.2/ZuCompleluxe-v0.8.2-android-arm64-v8a_x86_64-64bit.zip\""
+            "    },"
+            "    {"
+            "      \"id\": 2003,"
+            "      \"url\": \"https://api.github.com/repos/rizkybayuu/ZuCompleluxe/releases/assets/2003\","
+            "      \"name\": \"ZuCompleluxe-v0.8.2-linux-x86_64-64bit.tar.gz\","
+            "      \"uploader\": { \"login\": \"rizkybayuu\", \"id\": 1 },"
+            "      \"browser_download_url\": \"https://github.com/rizkybayuu/ZuCompleluxe/releases/download/v0.8.2/ZuCompleluxe-v0.8.2-linux-x86_64-64bit.tar.gz\""
+            "    }"
+            "  ]"
+            "}";
+        ZlReleaseInfo ri_full;
+        assert(zl_parse_release_json(gh_full_json, ZL_PROV_GITHUB, ZL_APP_ZUCOMPLELUXE, false,
+                                     ZL_TARGET_OS_LINUX, true, &ri_full));
+        assert(strcmp(ri_full.tag, "v0.8.2") == 0);
+        assert(strstr(ri_full.asset_name, "ZuCompleluxe-v0.8.2-") != NULL);
+        assert(strstr(ri_full.asset_name, "-lite") == NULL);
+        assert(strstr(ri_full.browser_url, "https://github.com/rizkybayuu/ZuCompleluxe/releases/download/v0.8.2/") != NULL);
+        printf("[TEST 10] ZuCompleluxe (Full) v0.8.2 public JSON parse PASSED (%s)!\n", ri_full.asset_name);
     }
 
     zl_rm_tree(root_tmp);

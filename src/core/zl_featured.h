@@ -4,6 +4,7 @@
 #include "zl_extras.h"
 #include "zl_fs.h"
 #include "zl_repo_auth.h"
+#include "zl_zc_installer.h"
 #include <stdbool.h>
 
 #ifdef __cplusplus
@@ -21,7 +22,8 @@ typedef enum {
     ZL_FEAT_ZUCOMPLELUXE = 0,
     ZL_FEAT_PATCH = 1,
     ZL_FEAT_MOD = 2,
-    ZL_FEAT_WEB = 3
+    ZL_FEAT_WEB = 3,
+    ZL_FEAT_PATCHER = 4
 } ZlFeaturedKind;
 
 typedef struct {
@@ -31,10 +33,13 @@ typedef struct {
     ZlFeaturedTier tier;
     ZlFeaturedKind kind;
     char           slot_name[96];
+    char           mod_slot_name[96];
     char           github_repo[128];
     char           gitlab_repo[128];
     char           download_url[512];
     char           homepage_url[512];
+    char           latest_tag[32];
+    bool           coming_soon;
     bool           enabled;
     bool           installed;
 } ZlFeaturedEntry;
@@ -56,6 +61,7 @@ bool zl_featured_install_entry(
     const ZlFeaturedEntry *entry,
     const ZlRepoAuth *auth,
     const ZlHttpTransport *http,
+    const ZlZcPlatformHooks *zc_hooks,
     zl_log_fn logger,
     void *log_ctx
 );

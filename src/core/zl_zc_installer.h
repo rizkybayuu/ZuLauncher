@@ -62,6 +62,17 @@ bool zl_install_zucompleluxe(
     void *log_ctx
 );
 
+/* Unpack a ZuCompleluxe-style patcher archive, run inside isolated staging, and split into extras/patch/<patch_slot> & extras/mods/<mod_slot>. */
+bool zl_install_patcher_package_to_slots(
+    const char *game_root,
+    const char *pkg_path,
+    const char *patch_slot,
+    const char *mod_slot,
+    const ZlZcPlatformHooks *hooks,
+    zl_log_fn logger,
+    void *log_ctx
+);
+
 /* Search current game_root, parent dir, and self_dir for local ZuCompleluxe (.apk/.zip/.exe/.AppImage/.tar.gz). */
 bool zl_find_local_zc_package(const char *game_root, const char *self_dir, bool want_lite, char *out_path, size_t cap);
 

@@ -147,17 +147,37 @@ static bool pick_best_release_archive(const char *json, const char *url_key, cha
 void zl_featured_init_defaults(ZlFeaturedCatalog *cat) {
     if (!cat) return;
     memset(cat, 0, sizeof(*cat));
-    ZlFeaturedEntry *e = &cat->items[0];
-    snprintf(e->id, sizeof(e->id), "zucompleluxe");
-    snprintf(e->title, sizeof(e->title), "ZuCompleluxe / Zuma Compleluxe");
-    snprintf(e->description, sizeof(e->description),
+
+    ZlFeaturedEntry *e0 = &cat->items[0];
+    snprintf(e0->id, sizeof(e0->id), "zucompleluxe");
+    snprintf(e0->title, sizeof(e0->title), "ZuCompleluxe / Zuma Compleluxe");
+    snprintf(e0->description, sizeof(e0->description),
              "16:9 HD widescreen, 12-color engine, custom curves & 100+ levels (Online Latest or Local File).");
-    e->tier = ZL_TIER_OFFICIAL;
-    e->kind = ZL_FEAT_ZUCOMPLELUXE;
-    snprintf(e->slot_name, sizeof(e->slot_name), "ZuCompleluxe");
-    snprintf(e->homepage_url, sizeof(e->homepage_url), "%s", ZL_WEB_ZC);
-    e->enabled = true;
-    cat->count = 1;
+    e0->tier = ZL_TIER_OFFICIAL;
+    e0->kind = ZL_FEAT_ZUCOMPLELUXE;
+    snprintf(e0->slot_name, sizeof(e0->slot_name), "ZuCompleluxe");
+    snprintf(e0->mod_slot_name, sizeof(e0->mod_slot_name), "Zuma Compleluxe");
+    snprintf(e0->github_repo, sizeof(e0->github_repo), "rizkybayuu/ZuCompleluxe");
+    snprintf(e0->gitlab_repo, sizeof(e0->gitlab_repo), "rizkybayuu/ZuCompleluxe");
+    snprintf(e0->homepage_url, sizeof(e0->homepage_url), "%s", ZL_WEB_ZC);
+    e0->coming_soon = false;
+    e0->enabled = true;
+
+    ZlFeaturedEntry *e1 = &cat->items[1];
+    snprintf(e1->id, sizeof(e1->id), "zuluxer");
+    snprintf(e1->title, sizeof(e1->title), "ZuLuxer / Zuma Luxor Enhanced");
+    snprintf(e1->description, sizeof(e1->description),
+             "Zuma Luxor Enhanced - Luxor-inspired total conversion & engine patcher (GitHub & GitLab).");
+    e1->tier = ZL_TIER_PARTNERED;
+    e1->kind = ZL_FEAT_PATCHER;
+    snprintf(e1->slot_name, sizeof(e1->slot_name), "ZuLuxer");
+    snprintf(e1->mod_slot_name, sizeof(e1->mod_slot_name), "Zuma Luxor Enhanced");
+    snprintf(e1->github_repo, sizeof(e1->github_repo), "%s", ZL_ZULUXER_REPO);
+    snprintf(e1->gitlab_repo, sizeof(e1->gitlab_repo), "%s", ZL_ZULUXER_REPO);
+    e1->coming_soon = true;
+    e1->enabled = true;
+
+    cat->count = 2;
 }
 
 void zl_featured_refresh_installed(const char *game_root, const ZlExtrasCatalog *extras, ZlFeaturedCatalog *cat) {
@@ -182,6 +202,23 @@ void zl_featured_refresh_installed(const char *game_root, const ZlExtrasCatalog 
                     }
                 }
             }
+        } else if (e->kind == ZL_FEAT_PATCHER) {
+            const char *pkey = e->slot_name[0] ? e->slot_name : e->id;
+            for (int p = 0; p < extras->patch_count; ++p) {
+                if (zl_stricmp(extras->patches[p].name, pkey) == 0 ||
+                    zl_stricmp(extras->patches[p].name, e->id) == 0) {
+                    e->installed = true;
+                    break;
+                }
+            }
+            if (!e->installed && e->mod_slot_name[0]) {
+                for (int m = 0; m < extras->mod_count; ++m) {
+                    if (zl_stricmp(extras->mods[m].name, e->mod_slot_name) == 0) {
+                        e->installed = true;
+                        break;
+                    }
+                }
+            }
         } else if (e->kind == ZL_FEAT_PATCH) {
             const char *key = e->slot_name[0] ? e->slot_name : e->id;
             for (int p = 0; p < extras->patch_count; ++p) {
@@ -192,7 +229,7 @@ void zl_featured_refresh_installed(const char *game_root, const ZlExtrasCatalog 
                 }
             }
         } else if (e->kind == ZL_FEAT_MOD) {
-            const char *key = e->slot_name[0] ? e->slot_name : e->id;
+            const char *key = e->mod_slot_name[0] ? e->mod_slot_name : (e->slot_name[0] ? e->slot_name : e->id);
             for (int m = 0; m < extras->mod_count; ++m) {
                 if (zl_stricmp(extras->mods[m].name, key) == 0 ||
                     zl_stricmp(extras->mods[m].name, e->id) == 0) {
@@ -254,12 +291,16 @@ static void apply_json_obj_to_entry(const char *obj, ZlFeaturedEntry *e, bool is
     }
     if (zl_json_get_str(obj, "kind", tmp, sizeof(tmp)) && tmp[0]) {
         if (zl_stricmp(tmp, "zucompleluxe") == 0) e->kind = ZL_FEAT_ZUCOMPLELUXE;
+        else if (zl_stricmp(tmp, "patcher") == 0) e->kind = ZL_FEAT_PATCHER;
         else if (zl_stricmp(tmp, "patch") == 0) e->kind = ZL_FEAT_PATCH;
         else if (zl_stricmp(tmp, "mod") == 0) e->kind = ZL_FEAT_MOD;
         else if (zl_stricmp(tmp, "web") == 0) e->kind = ZL_FEAT_WEB;
     }
     if (zl_json_get_str(obj, "slot_name", tmp, sizeof(tmp)) && tmp[0]) {
         snprintf(e->slot_name, sizeof(e->slot_name), "%s", tmp);
+    }
+    if (zl_json_get_str(obj, "mod_slot_name", tmp, sizeof(tmp)) && tmp[0]) {
+        snprintf(e->mod_slot_name, sizeof(e->mod_slot_name), "%s", tmp);
     }
     if (zl_json_get_str(obj, "github_repo", tmp, sizeof(tmp)) && tmp[0]) {
         snprintf(e->github_repo, sizeof(e->github_repo), "%s", tmp);
@@ -273,6 +314,7 @@ static void apply_json_obj_to_entry(const char *obj, ZlFeaturedEntry *e, bool is
     if (zl_json_get_str(obj, "homepage_url", tmp, sizeof(tmp)) && tmp[0]) {
         snprintf(e->homepage_url, sizeof(e->homepage_url), "%s", tmp);
     }
+    e->coming_soon = json_get_bool_field(obj, "coming_soon", e->coming_soon);
     e->enabled = json_get_bool_field(obj, "enabled", e->enabled);
 }
 
@@ -345,28 +387,74 @@ bool zl_featured_load_local(const char *game_root, ZlFeaturedCatalog *cat) {
     return ok;
 }
 
+static bool probe_entry_live_release(const ZlFeaturedEntry *e, const ZlHttpTransport *http, char *out_tag, size_t tag_cap) {
+    if (!e || !http || !http->request_mem) return false;
+    if (out_tag && tag_cap > 0) out_tag[0] = '\0';
+    char url[1024] = {0};
+
+    if (e->github_repo[0]) {
+        char api[512];
+        snprintf(api, sizeof(api), "https://api.github.com/repos/%s/releases/latest", e->github_repo);
+        long code = 0; char *body = NULL; size_t len = 0;
+        if (http->request_mem(api, NULL, "application/vnd.github+json", &code, &body, &len, http->ctx)) {
+            if (code == 200 && body && pick_best_release_archive(body, "browser_download_url", url, sizeof(url))) {
+                if (out_tag && tag_cap > 0) zl_json_get_str(body, "tag_name", out_tag, tag_cap);
+                free(body);
+                return true;
+            }
+            free(body);
+        }
+    }
+    if (e->gitlab_repo[0]) {
+        char enc[256], api[512];
+        url_encode_slash(e->gitlab_repo, enc, sizeof(enc));
+        snprintf(api, sizeof(api), "https://gitlab.com/api/v4/projects/%s/releases?per_page=1", enc);
+        long code = 0; char *body = NULL; size_t len = 0;
+        if (http->request_mem(api, NULL, "application/json", &code, &body, &len, http->ctx)) {
+            if (code == 200 && body && pick_best_release_archive(body, "direct_asset_url", url, sizeof(url))) {
+                if (out_tag && tag_cap > 0) zl_json_get_str(body, "tag_name", out_tag, tag_cap);
+                free(body);
+                return true;
+            }
+            free(body);
+        }
+    }
+    return false;
+}
+
 bool zl_featured_fetch_online(const char *game_root, const ZlHttpTransport *http, ZlFeaturedCatalog *out_cat) {
     if (!out_cat) return false;
     zl_featured_init_defaults(out_cat);
     bool remote_ok = false;
     if (http && http->request_mem) {
-        const char *urls[2] = { ZL_CATALOG_URL_GH, ZL_CATALOG_URL_GL };
-        for (int i = 0; i < 2 && !remote_ok; ++i) {
-            long code = 0;
-            char *body = NULL;
-            size_t len = 0;
-            if (http->request_mem(urls[i], NULL, "application/json", &code, &body, &len, http->ctx)) {
-                if (code == 200 && body && len > 0) {
-                    if (zl_featured_merge_json(out_cat, body)) {
-                        remote_ok = true;
-                        out_cat->online_loaded = true;
-                    }
+        long code = 0;
+        char *body = NULL;
+        size_t len = 0;
+        if (http->request_mem(ZL_CATALOG_URL_GH, NULL, "application/json", &code, &body, &len, http->ctx)) {
+            if (code == 200 && body && len > 0) {
+                if (zl_featured_merge_json(out_cat, body)) {
+                    remote_ok = true;
+                    out_cat->online_loaded = true;
                 }
-                free(body);
             }
+            free(body);
         }
     }
     zl_featured_load_local(game_root, out_cat);
+
+    /* Auto-probe GitHub/GitLab releases for Coming Soon entries so they unlock automatically once published */
+    if (http && http->request_mem) {
+        for (int i = 0; i < out_cat->count; ++i) {
+            ZlFeaturedEntry *e = &out_cat->items[i];
+            if (!e->enabled || !e->coming_soon) continue;
+            if (!e->github_repo[0] && !e->gitlab_repo[0]) continue;
+            char tag[32] = {0};
+            if (probe_entry_live_release(e, http, tag, sizeof(tag))) {
+                e->coming_soon = false;
+                if (tag[0]) snprintf(e->latest_tag, sizeof(e->latest_tag), "%s", tag);
+            }
+        }
+    }
     return remote_ok;
 }
 
@@ -375,11 +463,20 @@ bool zl_featured_install_entry(
     const ZlFeaturedEntry *entry,
     const ZlRepoAuth *auth,
     const ZlHttpTransport *http,
+    const ZlZcPlatformHooks *zc_hooks,
     zl_log_fn logger,
     void *log_ctx
 ) {
     if (!game_root || !entry || !http || !http->download_file) return false;
-    if (entry->kind != ZL_FEAT_PATCH && entry->kind != ZL_FEAT_MOD) return false;
+    if (entry->coming_soon) {
+        if (logger) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "[INFO] %s is Coming Soon - no release available yet.", entry->title);
+            logger(msg, log_ctx);
+        }
+        return false;
+    }
+    if (entry->kind != ZL_FEAT_PATCHER && entry->kind != ZL_FEAT_PATCH && entry->kind != ZL_FEAT_MOD) return false;
 
     char url[1024] = {0};
     char auth_hdr[600] = {0};
@@ -446,6 +543,19 @@ bool zl_featured_install_entry(
         return false;
     }
 
+    char patch_slot[96], mod_slot[96];
+    zl_sanitize_slot_name(entry->slot_name[0] ? entry->slot_name : (entry->title[0] ? entry->title : entry->id), patch_slot, sizeof(patch_slot));
+    zl_sanitize_slot_name(entry->mod_slot_name[0] ? entry->mod_slot_name : patch_slot, mod_slot, sizeof(mod_slot));
+
+    /* For ZuCompleluxe-style patcher packages, try unpack + isolated staging + split first */
+    if (entry->kind == ZL_FEAT_PATCHER && zc_hooks && zc_hooks->run_patcher) {
+        if (zl_install_patcher_package_to_slots(game_root, pkg_path, patch_slot, mod_slot, zc_hooks, logger, log_ctx)) {
+            zl_rm_tree(tmp_dir);
+            return true;
+        }
+        if (logger) logger("[INFO] Archive is not a standalone patcher payload; falling back to direct mod/patch installer...", log_ctx);
+    }
+
     ZlModProbeResult probe;
     memset(&probe, 0, sizeof(probe));
     if (!zl_probe_mod_source(pkg_path, &probe) || probe.outcome == ZL_PROBE_INVALID) {
@@ -456,10 +566,9 @@ bool zl_featured_install_entry(
     }
 
     const ZlModCandidate *chosen = (probe.outcome == ZL_PROBE_DIRECT_VALID) ? &probe.direct : &probe.cands[0];
-    ZlPackageKind pkind = (entry->kind == ZL_FEAT_PATCH) ? ZL_PKG_PATCH : ZL_PKG_MOD;
-    char slot[96];
-    zl_sanitize_slot_name(entry->slot_name[0] ? entry->slot_name : (entry->title[0] ? entry->title : entry->id), slot, sizeof(slot));
-    bool ok = zl_install_mod_candidate(game_root, &probe, chosen, pkind, slot, logger, log_ctx);
+    ZlPackageKind pkind = (entry->kind == ZL_FEAT_MOD) ? ZL_PKG_MOD : ZL_PKG_PATCH;
+    const char *final_slot = (pkind == ZL_PKG_MOD) ? mod_slot : patch_slot;
+    bool ok = zl_install_mod_candidate(game_root, &probe, chosen, pkind, final_slot, logger, log_ctx);
     zl_probe_cleanup(&probe);
     zl_rm_tree(tmp_dir);
     return ok;

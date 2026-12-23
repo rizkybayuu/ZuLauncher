@@ -462,12 +462,9 @@ static bool query_single_release(
 
     if (code == 401 || code == 403 || code == 404) {
         out->network_ok = true;
-        out->auth_required = (!want_lite && app == ZL_APP_ZUCOMPLELUXE);
+        out->auth_required = false;
         snprintf(out->html_url, sizeof(out->html_url), "%s", web_url);
-        snprintf(out->err, sizeof(out->err),
-                 out->auth_required ? "Private repository requires GitHub or GitLab sign-in (HTTP %ld)."
-                                    : "No published release found (HTTP %ld).",
-                 code);
+        snprintf(out->err, sizeof(out->err), "No published release found (HTTP %ld).", code);
         free(body);
         return false;
     }
@@ -515,11 +512,8 @@ static void query_with_fallback(
 
     query_single_release(first, app, want_lite, os_kind, for_zc_assets_unpack, auth, http, &gh);
     if (gh.has_release && gh.browser_url[0]) {
-        /* If both connected/available, compare tag against backup when needed or use primary */
-        if (first == ZL_PROV_GITHUB && !(auth && !auth->gl_connected && app == ZL_APP_ZUCOMPLELUXE && !want_lite)) {
-            *out = gh;
-            return;
-        }
+        *out = gh;
+        return;
     }
     query_single_release(second, app, want_lite, os_kind, for_zc_assets_unpack, auth, http, &gl);
     if (gl.has_release && gl.browser_url[0]) {
@@ -574,14 +568,9 @@ void zl_check_all_updates(
     out->installed_zc_official_spheres = off_sph;
     snprintf(out->installed_zc_tag, sizeof(out->installed_zc_tag), "%s", itag);
 
-    bool has_priv_auth = auth && ((auth->gh_connected && auth->gh_repo_ok) || (auth->gl_connected && auth->gl_repo_ok));
-    bool want_lite_query = zc_present ? is_lite : !has_priv_auth;
+    bool want_lite_query = zc_present ? is_lite : false;
 
     query_with_fallback(ZL_APP_ZUCOMPLELUXE, want_lite_query, os_kind, true, auth, http, &out->compleluxe);
-    if (!want_lite_query && !out->compleluxe.has_release && !zc_present && !has_priv_auth) {
-        /* If neither connected and Full isn't installed locally, mark auth_required AND note Lite exists */
-        out->compleluxe.auth_required = true;
-    }
 
     if (out->compleluxe.has_release) {
         if (!zc_present) {

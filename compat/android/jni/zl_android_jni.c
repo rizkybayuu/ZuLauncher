@@ -340,7 +340,14 @@ static void *worker_thread_main(void *arg) {
         hooks.auth = &wa->auth_copy;
         ok = zl_apply_zucompleluxe_update(wa->game_root, &wa->upd_copy, &wa->auth_copy, &hooks, android_log_cb, NULL);
     } else if (wa->kind == WORK_INSTALL_FEATURED) {
-        ok = zl_featured_install_entry(wa->game_root, &wa->feat_entry, &wa->auth_copy, &s_android_http, android_log_cb, NULL);
+        ZlZcPlatformHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.http_get = android_http_get;
+        hooks.http_download = android_http_download;
+        hooks.run_patcher = android_run_zc_patcher;
+        hooks.http = &s_android_http;
+        hooks.auth = &wa->auth_copy;
+        ok = zl_featured_install_entry(wa->game_root, &wa->feat_entry, &wa->auth_copy, &s_android_http, &hooks, android_log_cb, NULL);
     }
 
     pthread_mutex_lock(&s_ui_mtx);

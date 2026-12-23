@@ -116,7 +116,7 @@ typedef struct {
     ZlPackageKind       mod_kind_override;
     char                mod_custom_name[128];
 
-    bool                del_confirm_is_patch;
+    int                 del_confirm_kind;    /* 0=Mod, 1=Patch, 2=Tool (ZuPather) */
     char                del_confirm_name[128];
 
     ZlZcInstallOpts     zc_opts;

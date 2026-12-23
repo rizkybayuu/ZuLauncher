@@ -767,6 +767,7 @@ static void *worker_thread_main(void *arg) {
             }
             if (wa->selected_patch[0]) {
                 snprintf(patch_dir, sizeof(patch_dir), "%s/%s/%s", wa->game_root, ZL_PATCH_REL, wa->selected_patch);
+                zl_sanitize_patch_resources_extra(wa->game_root, patch_dir);
             }
 
             ZlConfig tmp_cfg;
@@ -1259,7 +1260,7 @@ int main(int argc, char **argv) {
         else if (strcmp(cli_modal, "shortcuts") == 0) g_ui.modal = ZL_MODAL_SHORTCUTS;
         else if (strcmp(cli_modal, "about") == 0) g_ui.modal = ZL_MODAL_ABOUT;
         else if (strcmp(cli_modal, "delconfirm") == 0) {
-            g_ui.del_confirm_is_patch = false;
+            g_ui.del_confirm_kind = 0;
             snprintf(g_ui.del_confirm_name, sizeof(g_ui.del_confirm_name), "Zuma Compleluxe");
             g_ui.modal = ZL_MODAL_DELETE_CONFIRM;
         }

@@ -194,6 +194,123 @@ static bool layout_xml_is_fullgame(const char *path) {
            file_contains_ci_small(path, 4096u, "scaled for 1200x675");
 }
 
+static bool span_contains_ci(const char *buf, size_t len, const char *needle) {
+    if (!buf || !needle || !needle[0]) return false;
+    size_t nl = strlen(needle);
+    if (len < nl) return false;
+    for (size_t i = 0; i + nl <= len; ++i) {
+        size_t j = 0;
+        while (j < nl && tolower((unsigned char)buf[i + j]) == tolower((unsigned char)needle[j])) j++;
+        if (j == nl) return true;
+    }
+    return false;
+}
+
+static bool write_resources_extra_without_mmbutton(const char *src_xml, const char *dst_xml) {
+    if (!src_xml || !dst_xml) return false;
+    uint8_t *raw = NULL;
+    size_t raw_len = 0;
+    if (!zl_read_file_alloc(src_xml, &raw, &raw_len, 4u * 1024u * 1024u) || !raw) {
+        return false;
+    }
+    char *out = (char *)malloc(raw_len + 1u);
+    if (!out) {
+        free(raw);
+        return false;
+    }
+    size_t out_len = 0;
+    size_t pos = 0;
+    while (pos < raw_len) {
+        size_t line_start = pos;
+        while (pos < raw_len && raw[pos] != '\n') pos++;
+        if (pos < raw_len && raw[pos] == '\n') pos++;
+        size_t line_len = pos - line_start;
+        const char *line = (const char *)(raw + line_start);
+        bool is_mmbtn = span_contains_ci(line, line_len, "<Image") &&
+                        (span_contains_ci(line, line_len, "id=\"MM_BUTTON\"") ||
+                         span_contains_ci(line, line_len, "id=\"MM_BUTTON_TRIGGER\""));
+        if (!is_mmbtn) {
+            memcpy(out + out_len, line, line_len);
+            out_len += line_len;
+        }
+    }
+    free(raw);
+
+    char parent[ZL_PATH_MAX];
+    zl_path_dirname(dst_xml, parent, sizeof(parent));
+    if (parent[0]) zl_mkdir_p(parent);
+    bool ok = zl_write_bytes(dst_xml, out, out_len);
+    free(out);
+    return ok;
+}
+
+static bool dir_has_mmbutton_asset(const char *dir) {
+    char probe[ZL_PATH_MAX];
+    return zl_resolve_ci_file(dir, "imagescustomres/mmbutton.png", probe, sizeof(probe)) ||
+           zl_resolve_ci_file(dir, "images/mmbutton.png", probe, sizeof(probe));
+}
+
+static void propagate_full_rxml_to_mod_if_needed(const char *mod_sub, const char *patch_rxml) {
+    char rxml_existing[ZL_PATH_MAX];
+    if (!dir_has_mmbutton_asset(mod_sub)) return;
+    if (zl_resolve_ci_file(mod_sub, "properties/resources_extra.xml", rxml_existing, sizeof(rxml_existing))) return;
+    char dst[ZL_PATH_MAX];
+    zl_path_join(dst, sizeof(dst), mod_sub, "properties/resources_extra.xml");
+    zl_copy_file(patch_rxml, dst);
+}
+
+bool zl_sanitize_patch_resources_extra(const char *game_root, const char *patch_dir) {
+    if (!patch_dir || !patch_dir[0]) return false;
+    char patch_rxml[ZL_PATH_MAX];
+    if (!zl_resolve_ci_file(patch_dir, "properties/resources_extra.xml", patch_rxml, sizeof(patch_rxml))) {
+        return false;
+    }
+    if (!file_contains_ci_small(patch_rxml, 262144u, "id=\"MM_BUTTON\"") &&
+        !file_contains_ci_small(patch_rxml, 262144u, "id=\"MM_BUTTON_TRIGGER\"")) {
+        return false;
+    }
+    if (dir_has_mmbutton_asset(patch_dir)) {
+        return false; /* Self-contained patch already provides mmbutton.png */
+    }
+
+    if (game_root && game_root[0]) {
+        char mods_base[ZL_PATH_MAX];
+        if (zl_resolve_ci_dir(game_root, ZL_MODS_REL, mods_base, sizeof(mods_base))) {
+#ifdef _WIN32
+            char pat[ZL_PATH_MAX];
+            snprintf(pat, sizeof(pat), "%s\\*", mods_base);
+            WIN32_FIND_DATAA fd;
+            HANDLE h = FindFirstFileA(pat, &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                do {
+                    if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+                    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                    char mod_sub[ZL_PATH_MAX];
+                    zl_path_join(mod_sub, sizeof(mod_sub), mods_base, fd.cFileName);
+                    propagate_full_rxml_to_mod_if_needed(mod_sub, patch_rxml);
+                } while (FindNextFileA(h, &fd));
+                FindClose(h);
+            }
+#else
+            DIR *d = opendir(mods_base);
+            if (d) {
+                struct dirent *de;
+                while ((de = readdir(d)) != NULL) {
+                    if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+                    char mod_sub[ZL_PATH_MAX];
+                    zl_path_join(mod_sub, sizeof(mod_sub), mods_base, de->d_name);
+                    if (!zl_dir_exists(mod_sub)) continue;
+                    propagate_full_rxml_to_mod_if_needed(mod_sub, patch_rxml);
+                }
+                closedir(d);
+            }
+#endif
+        }
+    }
+
+    return write_resources_extra_without_mmbutton(patch_rxml, patch_rxml);
+}
+
 static bool is_patch_only_rel(const char *rel, const char *exe_name) {
     if (exe_name && exe_name[0] && zl_stricmp(rel, exe_name) == 0) return true;
     if (has_ci_prefix(rel, "modules/")) return true;
@@ -245,6 +362,22 @@ static int split_stage_cb(const ZlWalkEntry *ent, void *ctx) {
         if (files_identical(stage_f, van_f)) {
             return 0;
         }
+    }
+
+    /* Split Full-Game composite main menu button definitions out of Patch-Only resources_extra.xml */
+    if (s->is_full_game && zl_stricmp(rel, "properties/resources_extra.xml") == 0 &&
+        file_contains_ci_small(stage_f, 262144u, "id=\"MM_BUTTON\"")) {
+        char mod_rxml[ZL_PATH_MAX], patch_rxml[ZL_PATH_MAX];
+        zl_path_join(mod_rxml, sizeof(mod_rxml), s->mod_dst, "properties/resources_extra.xml");
+        zl_path_join(patch_rxml, sizeof(patch_rxml), s->patch_dst, "properties/resources_extra.xml");
+        if (!zl_copy_file(stage_f, mod_rxml) ||
+            !write_resources_extra_without_mmbutton(stage_f, patch_rxml)) {
+            s->ok = false;
+            return -1;
+        }
+        s->mod_files++;
+        s->patch_files++;
+        return 0;
     }
 
     /* Route Full-Game exclusive UI overlays/layout to Mod bucket when Full-Game mode is active */
@@ -517,6 +650,22 @@ static int migrate_classify_cb(const ZlWalkEntry *ent, void *ctx) {
 
     /* Check Patch files */
     if (is_patch_only_rel(rel, m->exe_name)) {
+        if (m->is_full_game && !m->residual_only &&
+            zl_stricmp(rel, "properties/resources_extra.xml") == 0 &&
+            file_contains_ci_small(src, 262144u, "id=\"MM_BUTTON\"")) {
+            if (m->mod_dst[0]) {
+                char mod_rxml[ZL_PATH_MAX];
+                zl_path_join(mod_rxml, sizeof(mod_rxml), m->mod_dst, "properties/resources_extra.xml");
+                if (!zl_copy_file(src, mod_rxml)) { m->ok = false; return -1; }
+                m->mod_files++;
+            }
+            char patch_rxml[ZL_PATH_MAX];
+            zl_path_join(patch_rxml, sizeof(patch_rxml), m->patch_dst, "properties/resources_extra.xml");
+            if (!write_resources_extra_without_mmbutton(src, patch_rxml)) { m->ok = false; return -1; }
+            m->patch_files++;
+            strset_add(&m->to_delete_from_root, rel);
+            return 0;
+        }
         if (zl_stricmp(rel, "properties/resources.xml") == 0) {
             char rxml_bak[ZL_PATH_MAX];
             if (!zl_resolve_ci_file(m->game_root, "properties/resources.xml.bak", rxml_bak, sizeof(rxml_bak))) {

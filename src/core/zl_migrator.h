@@ -32,6 +32,12 @@ bool zl_split_staged_zucompleluxe(
     void *log_ctx
 );
 
+/* Ensure patch_dir/properties/resources_extra.xml does not reference Full-Game-only
+ * composite main menu button assets (MM_BUTTON / MM_BUTTON_TRIGGER) when mmbutton.png
+ * is absent from patch_dir. If a companion mod in game_root/extras/mods/ provides
+ * mmbutton.png and lacks properties/resources_extra.xml, preserves the full XML there first. */
+bool zl_sanitize_patch_resources_extra(const char *game_root, const char *patch_dir);
+
 #ifdef __cplusplus
 }
 #endif

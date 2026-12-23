@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "zl_stage_win.h"
+#include "zl_migrator.h"
 #include "zl_version.h"
 
 #include <stdio.h>
@@ -30,6 +31,7 @@ typedef struct {
     const char *dst_dir;
     bool        skip_base_specials;
     bool        skip_zumatest_log;
+    bool        skip_partner_xml;
     bool        preserve_existing_exe_and_modules;
     const char *exe_name;
     bool        ok;
@@ -50,6 +52,11 @@ static int overlay_copy_cb(const ZlWalkEntry *ent, void *ctx) {
         return 0;
     }
     if (c->skip_zumatest_log && zl_stricmp(ent->rel_path, "zumatest.log") == 0) {
+        return 0;
+    }
+    if (c->skip_partner_xml &&
+        (zl_stricmp(ent->rel_path, "properties/partner.xml") == 0 ||
+         zl_stricmp(ent->rel_path, "partner.xml") == 0)) {
         return 0;
     }
     if (c->preserve_existing_exe_and_modules) {
@@ -123,7 +130,7 @@ bool zl_prepare_launch_plan(
     }
 
     /* Layer 1: Base Vanilla ./ */
-    ZlOverlayCtx base_ctx = { game_root, out_plan->runtime_dir, true, suppress_ztl, false, rep->exe_name, true };
+    ZlOverlayCtx base_ctx = { game_root, out_plan->runtime_dir, true, suppress_ztl, false, false, rep->exe_name, true };
     if (zl_walk_dir(game_root, overlay_copy_cb, &base_ctx) != 0 || !base_ctx.ok) {
         if (logger) logger("[ERROR] Failed linking Vanilla base files into staging.", log_ctx);
         return false;
@@ -131,7 +138,8 @@ bool zl_prepare_launch_plan(
 
     /* Layer 2: Patch (overrides EXE, modules, resources_extra, layout, extra colors, imagescustomres) */
     if (out_plan->patch_dir[0] && zl_dir_exists(out_plan->patch_dir)) {
-        ZlOverlayCtx patch_ctx = { out_plan->patch_dir, out_plan->runtime_dir, false, suppress_ztl, false, rep->exe_name, true };
+        zl_sanitize_patch_resources_extra(game_root, out_plan->patch_dir);
+        ZlOverlayCtx patch_ctx = { out_plan->patch_dir, out_plan->runtime_dir, false, suppress_ztl, true, false, rep->exe_name, true };
         if (zl_walk_dir(out_plan->patch_dir, overlay_copy_cb, &patch_ctx) != 0 || !patch_ctx.ok) {
             if (logger) logger("[ERROR] Failed overlaying Patch layer into staging.", log_ctx);
             return false;
@@ -141,7 +149,7 @@ bool zl_prepare_launch_plan(
     /* Layer 3: Mod (overrides assets/levels/music/sounds/fonts; preserves Patch EXE/modules when Patch active) */
     if (out_plan->mod_dir[0] && zl_dir_exists(out_plan->mod_dir)) {
         bool keep_patch_bin = (out_plan->patch_dir[0] != '\0');
-        ZlOverlayCtx mod_ctx = { out_plan->mod_dir, out_plan->runtime_dir, false, suppress_ztl, keep_patch_bin, rep->exe_name, true };
+        ZlOverlayCtx mod_ctx = { out_plan->mod_dir, out_plan->runtime_dir, false, suppress_ztl, true, keep_patch_bin, rep->exe_name, true };
         if (zl_walk_dir(out_plan->mod_dir, overlay_copy_cb, &mod_ctx) != 0 || !mod_ctx.ok) {
             if (logger) logger("[ERROR] Failed overlaying Mod layer into staging.", log_ctx);
             return false;

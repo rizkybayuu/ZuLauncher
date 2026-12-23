@@ -436,6 +436,7 @@ static void dispatch_pending_action_locked(void) {
             }
             if (s_ui.cfg.selected_patch[0]) {
                 snprintf(patch_dir, sizeof(patch_dir), "%s/%s/%s", s_ui.game_root, ZL_PATCH_REL, s_ui.cfg.selected_patch);
+                zl_sanitize_patch_resources_extra(s_ui.game_root, patch_dir);
             }
             zl_resolve_userdata_dir(s_ui.game_root, &s_ui.cfg, userdata_dir, sizeof(userdata_dir));
             zl_mkdir_p(userdata_dir);

@@ -301,8 +301,7 @@ static const char *normalize_vfs_rel(const char *rel_path, char *buf, size_t cap
 static int is_patch_priority_rel(const char *rel) {
     if (strcasecmp(rel, "modules") == 0 || ci_starts_with_local(rel, "modules/")) return 1;
     if (strcasecmp(rel, "properties/zucomplexconf.ini") == 0 ||
-        strcasecmp(rel, "properties/zucomplexconf.inf") == 0 ||
-        strcasecmp(rel, "properties/resources_extra.xml") == 0) return 1;
+        strcasecmp(rel, "properties/zucomplexconf.inf") == 0) return 1;
     size_t nl = strlen(rel);
     if (nl > 4 && strcasecmp(rel + nl - 4, ".exe") == 0 && !strchr(rel, '/')) return 1;
     return 0;
@@ -314,6 +313,11 @@ static int resolve_multi_layer(const char *root_dir, const char *rel_path, int w
     const char *rel = normalize_vfs_rel(rel_path, rel_buf, sizeof(rel_buf));
     if (!want_dir && strcasecmp(rel, "zumatest.log") == 0 && is_zumatest_suppressed()) {
         return 0;
+    }
+    if (!want_dir &&
+        (strcasecmp(rel, "properties/partner.xml") == 0 ||
+         strcasecmp(rel, "partner.xml") == 0)) {
+        return resolve_vfs_path_internal(root_dir, rel, 0, out_abs, out_cap);
     }
 
     char mod_dir[1024], patch_dir[1024], ud_dir[1024];

@@ -358,7 +358,7 @@ static void start_worker_locked(ZlAndroidWorkKind kind, const char *title) {
 
     s_ui.busy = true;
     snprintf(s_ui.busy_title, sizeof(s_ui.busy_title), "%s", title);
-    s_ui.modal = ZL_MODAL_PROGRESS;
+    s_ui.modal = ZL_MODAL_NONE;
     s_worker_active = true;
     s_dirty = true;
 

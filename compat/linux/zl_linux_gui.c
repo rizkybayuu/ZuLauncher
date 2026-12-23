@@ -312,6 +312,7 @@ static void linux_log_cb(const char *msg, void *ctx) {
     if (!msg) return;
     pthread_mutex_lock(&g_ui_mtx);
     zl_ui_push_log(&g_ui, msg);
+    g_main_dirty = 1;
     g_dirty = 1;
     pthread_mutex_unlock(&g_ui_mtx);
 }
@@ -860,6 +861,7 @@ static void *worker_thread_main(void *arg) {
         zl_ui_push_log(&g_ui, ok ? "[DONE] ZuPather installed into extras/tools/ZuPather/." : "[FAIL] ZuPather download failed.");
     }
     g_worker_active = 0;
+    g_main_dirty = 1;
     g_dirty = 1;
     pthread_mutex_unlock(&g_ui_mtx);
 
@@ -885,9 +887,8 @@ static void start_worker(ZlLinuxWorkKind kind, const char *title) {
 
     g_ui.busy = true;
     snprintf(g_ui.busy_title, sizeof(g_ui.busy_title), "%s", title);
-    if (kind != WORK_LAUNCH_GAME) {
-        g_ui.modal = ZL_MODAL_PROGRESS;
-    }
+    g_ui.modal = ZL_MODAL_NONE;
+    g_main_dirty = 1;
     g_worker_active = 1;
     g_dirty = 1;
 

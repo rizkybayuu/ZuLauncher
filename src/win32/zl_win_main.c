@@ -619,20 +619,19 @@ static DWORD WINAPI worker_proc(LPVOID param) {
     return 0;
 }
 
+static void sync_modal_window_win32(HWND main_hwnd);
+static void process_pending_ui_action(HWND hwnd);
+
 static void start_worker(ZlWorkKind kind, const char *title) {
     if (g_app.ui.busy) return;
     g_app.ui.busy = true;
     snprintf(g_app.ui.busy_title, sizeof(g_app.ui.busy_title), "%s", title);
-    if (kind != WORK_LAUNCH_GAME) {
-        g_app.ui.modal = ZL_MODAL_PROGRESS;
-    }
+    g_app.ui.modal = ZL_MODAL_NONE;
+    sync_modal_window_win32(g_app.hwnd);
     g_app.dirty = true;
     InvalidateRect(g_app.hwnd, NULL, FALSE);
     g_app.worker_thread = CreateThread(NULL, 0, worker_proc, (LPVOID)(uintptr_t)kind, 0, NULL);
 }
-
-static void sync_modal_window_win32(HWND main_hwnd);
-static void process_pending_ui_action(HWND hwnd);
 
 static void dispatch_win32_click(HWND hwnd, int rw, int rh, float mx, float my, bool is_modal) {
     Clay_Context *ctx = (is_modal && g_app.modal_clay_ctx) ? g_app.modal_clay_ctx : g_app.main_clay_ctx;

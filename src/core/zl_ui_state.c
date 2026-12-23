@@ -138,8 +138,8 @@ void zl_ui_push_log(ZlUiState *st, const char *line) {
         st->log_count = ZL_MAX_LOG_LINES - 1;
     }
     snprintf(st->logs[st->log_count++], sizeof(st->logs[0]), "%s", line);
-    float line_h = 18.0f;
-    st->console_content_h = (float)st->log_count * line_h + 6.0f;
+    float line_h = 18.5f;
+    st->console_content_h = (float)st->log_count * line_h + 12.0f;
     float max_cs = st->console_content_h - st->console_view_h;
     if (max_cs > 0.0f) st->console_scroll_y = max_cs;
 }
@@ -155,6 +155,70 @@ void zl_ui_format_all_logs(const ZlUiState *st, char *out_buf, size_t cap) {
         if ((size_t)wr >= cap - pos) { pos = cap - 1; break; }
         pos += (size_t)wr;
     }
+}
+
+static bool str_icontains(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; ++p) {
+        size_t k = 0;
+        while (k < nlen && p[k]) {
+            char a = p[k], b = needle[k];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
+            if (b >= 'A' && b <= 'Z') b = (char)(b + ('a' - 'A'));
+            if (a != b) break;
+            k++;
+        }
+        if (k == nlen) return true;
+    }
+    return false;
+}
+
+static bool is_compleluxe_mod_name(const char *name) {
+    return str_icontains(name, "compleluxe");
+}
+
+static bool is_compleluxe_patch_name(const char *name) {
+    return str_icontains(name, "compleluxe");
+}
+
+static const char *find_compleluxe_patch_name(const ZlUiState *st) {
+    if (!st) return NULL;
+    if (st->cfg.selected_patch[0] && is_compleluxe_patch_name(st->cfg.selected_patch)) {
+        for (int i = 0; i < st->catalog.patch_count; ++i) {
+            if (strcmp(st->catalog.patches[i].name, st->cfg.selected_patch) == 0) {
+                return st->catalog.patches[i].name;
+            }
+        }
+    }
+    for (int i = 0; i < st->catalog.patch_count; ++i) {
+        if (strcmp(st->catalog.patches[i].name, "ZuCompleluxe") == 0) return st->catalog.patches[i].name;
+    }
+    for (int i = 0; i < st->catalog.patch_count; ++i) {
+        if (strcmp(st->catalog.patches[i].name, "ZuCompleluxe-lite") == 0) return st->catalog.patches[i].name;
+    }
+    for (int i = 0; i < st->catalog.patch_count; ++i) {
+        if (is_compleluxe_patch_name(st->catalog.patches[i].name)) return st->catalog.patches[i].name;
+    }
+    return NULL;
+}
+
+static bool is_patch_locked_by_mod(const ZlUiState *st) {
+    if (!st) return false;
+    return st->cfg.selected_mod[0] != '\0' &&
+           is_compleluxe_mod_name(st->cfg.selected_mod) &&
+           find_compleluxe_patch_name(st) != NULL;
+}
+
+static bool has_any_compleluxe_installed(const ZlUiState *st) {
+    if (!st) return false;
+    for (int i = 0; i < st->catalog.mod_count; ++i) {
+        if (is_compleluxe_mod_name(st->catalog.mods[i].name)) return true;
+    }
+    for (int i = 0; i < st->catalog.patch_count; ++i) {
+        if (is_compleluxe_patch_name(st->catalog.patches[i].name)) return true;
+    }
+    return false;
 }
 
 void zl_ui_refresh(ZlUiState *st) {
@@ -176,6 +240,14 @@ void zl_ui_refresh(ZlUiState *st) {
             if (strcmp(st->catalog.patches[i].name, st->cfg.selected_patch) == 0) { found = true; break; }
         }
         if (!found) st->cfg.selected_patch[0] = '\0';
+    }
+    if (st->cfg.selected_mod[0] && is_compleluxe_mod_name(st->cfg.selected_mod)) {
+        if (!st->cfg.selected_patch[0] || !is_compleluxe_patch_name(st->cfg.selected_patch)) {
+            const char *req_p = find_compleluxe_patch_name(st);
+            if (req_p) {
+                snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", req_p);
+            }
+        }
     }
     if (st->cfg.selected_mod[0] != '\0' || st->cfg.selected_patch[0] != '\0') {
         st->mods_mode = true;
@@ -251,7 +323,7 @@ void zl_ui_init(ZlUiState *st, const char *initial_dir) {
     st->zc_opts.target_w = 1200;
     st->zc_opts.target_h = 675;
     st->zc_res_preset = 1;
-    st->console_view_h = 100.0f;
+    st->console_view_h = 180.0f;
     zl_repo_auth_init(&st->auth, NULL);
     refresh_auth_labels(st);
     zl_ui_push_log(st, "[READY] ZuLauncher " ZL_VERSION_STR " initialized.");
@@ -678,10 +750,12 @@ static void on_click_setup_separate(Clay_ElementId id, Clay_PointerData pd, void
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && can_separate_root(st)) {
         st->open_menu = 0;
-        st->log_count = 0;
-        st->modal = ZL_MODAL_PROGRESS;
+        st->modal = ZL_MODAL_NONE;
         snprintf(st->busy_title, sizeof(st->busy_title),
                  st->report.state == ZL_STATE_RESIDUAL_DIRTY ? "Cleaning Residual Files..." : "Separating ZuCompleluxe into extras/...");
+        zl_ui_push_log(st, st->report.state == ZL_STATE_RESIDUAL_DIRTY
+                               ? "[START] Cleaning residual files in root ./..."
+                               : "[START] Separating ZuCompleluxe into extras/...");
         st->pending_action = ZL_ACTION_SETUP_SEPARATE;
     }
 }
@@ -702,11 +776,7 @@ static void on_click_open_mod_installer(Clay_ElementId id, Clay_PointerData pd, 
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && can_install_to_extras(st)) {
         st->open_menu = 0;
-#ifdef __ANDROID__
-        st->pending_action = ZL_ACTION_PICK_MOD_UNIFIED;
-#else
         st->modal = ZL_MODAL_MOD_SOURCE;
-#endif
     }
 }
 
@@ -728,6 +798,15 @@ static void on_click_pick_mod_dir(Clay_ElementId id, Clay_PointerData pd, void *
     }
 }
 
+static void on_click_pick_mod_unified(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && can_install_to_extras(st)) {
+        st->modal = ZL_MODAL_NONE;
+        st->pending_action = ZL_ACTION_PICK_MOD_UNIFIED;
+    }
+}
+
 static void on_click_mod_none(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
@@ -743,6 +822,10 @@ static void on_click_patch_none(Clay_ElementId id, Clay_PointerData pd, void *ud
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy && st->cfg.selected_patch[0]) {
+        if (is_patch_locked_by_mod(st)) {
+            zl_ui_push_log(st, "[INFO] Required by Zuma Compleluxe. Deselect Zuma Compleluxe first.");
+            return;
+        }
         st->open_menu = 0;
         st->cfg.selected_patch[0] = '\0';
         st->mods_mode = (st->cfg.selected_mod[0] != '\0');
@@ -764,11 +847,29 @@ static void on_click_mod_item(Clay_ElementId id, Clay_PointerData pd, void *ud) 
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !rc->st->busy &&
         rc->index >= 0 && rc->index < rc->st->catalog.mod_count) {
         if (Clay_PointerOver(CLAY_IDI("DelMod", (uint32_t)rc->index))) return;
-        rc->st->open_menu = 0;
-        snprintf(rc->st->cfg.selected_mod, sizeof(rc->st->cfg.selected_mod), "%s",
-                 rc->st->catalog.mods[rc->index].name);
-        rc->st->mods_mode = true;
-        zl_config_save(rc->st->game_root, &rc->st->cfg);
+        ZlUiState *st = rc->st;
+        const char *nm = st->catalog.mods[rc->index].name;
+        st->open_menu = 0;
+        if (st->mods_mode && strcmp(st->cfg.selected_mod, nm) == 0) {
+            st->cfg.selected_mod[0] = '\0';
+            zl_config_save(st->game_root, &st->cfg);
+            char msg[220];
+            snprintf(msg, sizeof(msg), "[SELECT] Deselected mod '%s'.", nm);
+            zl_ui_push_log(st, msg);
+            return;
+        }
+        snprintf(st->cfg.selected_mod, sizeof(st->cfg.selected_mod), "%s", nm);
+        st->mods_mode = true;
+        if (is_compleluxe_mod_name(nm)) {
+            const char *req_p = find_compleluxe_patch_name(st);
+            if (req_p) {
+                snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", req_p);
+                char msg[256];
+                snprintf(msg, sizeof(msg), "[SELECT] Mod: %s (locked required Patch: %s).", nm, req_p);
+                zl_ui_push_log(st, msg);
+            }
+        }
+        zl_config_save(st->game_root, &st->cfg);
     }
 }
 
@@ -778,11 +879,28 @@ static void on_click_patch_item(Clay_ElementId id, Clay_PointerData pd, void *ud
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !rc->st->busy &&
         rc->index >= 0 && rc->index < rc->st->catalog.patch_count) {
         if (Clay_PointerOver(CLAY_IDI("DelPatch", (uint32_t)rc->index))) return;
-        rc->st->open_menu = 0;
-        snprintf(rc->st->cfg.selected_patch, sizeof(rc->st->cfg.selected_patch), "%s",
-                 rc->st->catalog.patches[rc->index].name);
-        rc->st->mods_mode = true;
-        zl_config_save(rc->st->game_root, &rc->st->cfg);
+        ZlUiState *st = rc->st;
+        const char *nm = st->catalog.patches[rc->index].name;
+        bool locked = is_patch_locked_by_mod(st);
+        st->open_menu = 0;
+        if (st->mods_mode && strcmp(st->cfg.selected_patch, nm) == 0) {
+            if (locked && is_compleluxe_patch_name(nm)) {
+                char msg[256];
+                snprintf(msg, sizeof(msg), "[INFO] Patch '%s' is required by Zuma Compleluxe. Deselect Zuma Compleluxe first.", nm);
+                zl_ui_push_log(st, msg);
+                return;
+            }
+            st->cfg.selected_patch[0] = '\0';
+            zl_config_save(st->game_root, &st->cfg);
+            return;
+        }
+        if (locked && !is_compleluxe_patch_name(nm)) {
+            zl_ui_push_log(st, "[INFO] Zuma Compleluxe requires a ZuCompleluxe patch. Deselect Zuma Compleluxe first.");
+            return;
+        }
+        snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", nm);
+        st->mods_mode = true;
+        zl_config_save(st->game_root, &st->cfg);
     }
 }
 
@@ -806,6 +924,10 @@ static void on_click_del_patch(Clay_ElementId id, Clay_PointerData pd, void *ud)
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !rc->st->busy &&
         rc->index >= 0 && rc->index < rc->st->catalog.patch_count) {
         const char *nm = rc->st->catalog.patches[rc->index].name;
+        if (is_patch_locked_by_mod(rc->st) && strcmp(rc->st->cfg.selected_patch, nm) == 0) {
+            zl_ui_push_log(rc->st, "[INFO] Required by Zuma Compleluxe. Deselect Zuma Compleluxe first.");
+            return;
+        }
         if (zl_extras_delete_item(rc->st->game_root, true, nm)) {
             zl_ui_push_log(rc->st, "[DELETE] Removed patch from extras/patch/.");
             zl_ui_refresh(rc->st);
@@ -1062,27 +1184,27 @@ static void on_click_upd_check_again(Clay_ElementId id, Clay_PointerData pd, voi
 static void on_click_upd_launcher(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id; ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
-        st->log_count = 0;
-        st->modal = ZL_MODAL_PROGRESS;
+        st->modal = ZL_MODAL_NONE;
         snprintf(st->busy_title, sizeof(st->busy_title), "Updating ZuLauncher...");
+        zl_ui_push_log(st, "[START] Updating ZuLauncher...");
         st->pending_action = ZL_ACTION_APPLY_LAUNCHER_UPDATE;
     }
 }
 static void on_click_upd_zc(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id; ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
-        st->log_count = 0;
-        st->modal = ZL_MODAL_PROGRESS;
+        st->modal = ZL_MODAL_NONE;
         snprintf(st->busy_title, sizeof(st->busy_title), "Updating ZuCompleluxe...");
+        zl_ui_push_log(st, "[START] Updating ZuCompleluxe...");
         st->pending_action = ZL_ACTION_APPLY_ZC_UPDATE;
     }
 }
 static void on_click_upd_all(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id; ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
-        st->log_count = 0;
-        st->modal = ZL_MODAL_PROGRESS;
+        st->modal = ZL_MODAL_NONE;
         snprintf(st->busy_title, sizeof(st->busy_title), "Updating ZuCompleluxe & ZuLauncher...");
+        zl_ui_push_log(st, "[START] Updating ZuCompleluxe & ZuLauncher...");
         st->pending_action = ZL_ACTION_APPLY_ALL_UPDATES;
     }
 }
@@ -1098,9 +1220,9 @@ static void on_click_upd_releases(Clay_ElementId id, Clay_PointerData pd, void *
 static void on_click_zp_dl(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id; ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
-        st->log_count = 0;
-        st->modal = ZL_MODAL_PROGRESS;
+        st->modal = ZL_MODAL_NONE;
         snprintf(st->busy_title, sizeof(st->busy_title), "Downloading ZuPather...");
+        zl_ui_push_log(st, "[START] Downloading ZuPather...");
         st->pending_action = ZL_ACTION_DOWNLOAD_ZUPATHER;
     }
 }
@@ -1422,9 +1544,9 @@ static void on_click_zc_start(Clay_ElementId id, Clay_PointerData pd, void *ud) 
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
         st->open_zc_combo = 0;
-        st->log_count = 0;
-        st->modal = ZL_MODAL_PROGRESS;
+        st->modal = ZL_MODAL_NONE;
         snprintf(st->busy_title, sizeof(st->busy_title), "Installing ZuCompleluxe...");
+        zl_ui_push_log(st, "[START] Installing ZuCompleluxe...");
         st->pending_action = ZL_ACTION_RUN_ZC_INSTALL;
     }
 }
@@ -1782,8 +1904,8 @@ bool zl_ui_get_modal_spec(const ZlUiState *st, int *out_kind, char *out_title, s
             w = 520; h = 280;
             break;
         case ZL_MODAL_MOD_SOURCE:
-            ttl = "Install Custom Mod or Patch";
-            w = 500; h = 210;
+            ttl = "Install Mod / Patch";
+            w = 580; h = 360;
             break;
         case ZL_MODAL_MOD_CONFIRM:
             ttl = "Confirm Mod / Patch Installation";
@@ -1880,26 +2002,157 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                          88.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
         }
     } else if (st->modal == ZL_MODAL_MOD_SOURCE) {
-        CLAY_TEXT(CLAY_STRING("Install Custom Mod or Patch"), CLAY_TEXT_CONFIG({
-            .fontId = 4, .fontSize = 15, .textColor = c_col(pal->text_primary)
-        }));
-        CLAY_TEXT(CLAY_STRING("Select a compressed archive (.zip, .rar, .7z, .tar, .tar.gz, .tar.xz, .tar.bz2), an extracted folder, or drag & drop files onto the main window."),
-                  CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary) }));
-        CLAY(CLAY_ID("ModSrcCard"), {
-            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 12, 12, 12, 12 }, .childGap = 8 },
-            .backgroundColor = c_col(pal->card_bg), .cornerRadius = CLAY_CORNER_RADIUS(6),
+        bool zc_inst = has_any_compleluxe_installed(st);
+        bool zp_inst = st->zupather.installed_locally;
+        uint32_t pill_ok_bg = dark ? 0x1E3A2Bu : 0xDCF5E6FFu;
+        uint32_t pill_ok_fg = pal->text_accent_green;
+        uint32_t pill_in_bg = dark ? 0x1E2E44u : 0xDCEBFCFFu;
+        uint32_t pill_in_fg = pal->text_accent_blue;
+        uint32_t pill_tl_bg = pal->ver_badge_bg;
+        uint32_t pill_tl_fg = pal->text_secondary;
+        /* Ensure full RGBA alpha on dark pills */
+        if (dark) { pill_ok_bg = 0x1E3A2BFFu; pill_in_bg = 0x1E2E44FFu; }
+
+        CLAY(CLAY_ID("ModSrcHdr"), {
+            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 2 }
+        }) {
+            CLAY_TEXT(CLAY_STRING("Install Mod / Patch"), CLAY_TEXT_CONFIG({
+                .fontId = 4, .fontSize = 15, .textColor = c_col(pal->text_primary)
+            }));
+            CLAY_TEXT(CLAY_STRING("Install featured packages (online or local), companion tools, or custom mods/patches."),
+                      CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+        }
+
+        /* Card 1: Featured Mods & Patches (ZuCompleluxe / Zuma Compleluxe at top) */
+        CLAY(CLAY_ID("ModSrcCardFeat"), {
+            .layout = {
+                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                .padding = { 14, 14, 11, 11 },
+                .childGap = 8
+            },
+            .backgroundColor = c_col(pal->card_bg),
+            .cornerRadius = CLAY_CORNER_RADIUS(6),
             .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
         }) {
-            build_zc_btn("BtnPickModArch", 0, "Select Archive...", ZL_BTN_PRIMARY_BLUE, true,
-                         0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_pick_mod_archive, st);
-            build_zc_btn("BtnPickModFolder", 0, "Select Folder...", ZL_BTN_NEUTRAL, true,
-                         0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_pick_mod_dir, st);
+            CLAY_TEXT(CLAY_STRING("FEATURED MODS & PATCHES (ONLINE / LOCAL)"), CLAY_TEXT_CONFIG({
+                .fontId = 1, .fontSize = 11, .textColor = c_col(pal->text_accent_blue)
+            }));
+            CLAY(CLAY_ID("ModSrcSep1"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } }, .backgroundColor = c_col(pal->card_border) }) {}
+            CLAY(CLAY_ID("ModSrcZCRow"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 12, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+            }) {
+                CLAY(CLAY_ID("ModSrcZCInfo"), {
+                    .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 3 }
+                }) {
+                    CLAY(CLAY_ID("ModSrcZCTitleRow"), {
+                        .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                    }) {
+                        CLAY_TEXT(CLAY_STRING("ZuCompleluxe / Zuma Compleluxe"), CLAY_TEXT_CONFIG({
+                            .fontId = 1, .fontSize = 12, .textColor = c_col(pal->text_primary), .wrapMode = CLAY_TEXT_WRAP_NONE
+                        }));
+                        CLAY(CLAY_ID("ModSrcZCPill"), {
+                            .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(17) }, .padding = { 6, 6, 0, 0 }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
+                            .backgroundColor = c_col(zc_inst ? pill_ok_bg : pill_in_bg),
+                            .cornerRadius = CLAY_CORNER_RADIUS(3)
+                        }) {
+                            CLAY_TEXT(c_str(zc_inst ? "Installed" : "Online / Local"), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 10, .textColor = c_col(zc_inst ? pill_ok_fg : pill_in_fg), .wrapMode = CLAY_TEXT_WRAP_NONE
+                            }));
+                        }
+                    }
+                    CLAY_TEXT(CLAY_STRING("16:9 HD widescreen, 12-color engine, custom curves & 100+ levels (Online Latest or Local File)."),
+                              CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 11, .lineHeight = 15, .textColor = c_col(pal->text_secondary) }));
+                }
+                build_zc_btn("BtnModSrcZC", 0, "Configure...", ZL_BTN_PRIMARY_BLUE, true,
+                             104.0f, ZL_UI_MODAL_BTN_H, false, 11, pal, dark, on_click_open_zc_modal, st);
+            }
         }
+
+        /* Card 2: Companion Tool (Standalone — Not a Mod) */
+        CLAY(CLAY_ID("ModSrcCardTools"), {
+            .layout = {
+                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                .padding = { 14, 14, 11, 11 },
+                .childGap = 8
+            },
+            .backgroundColor = c_col(pal->card_bg),
+            .cornerRadius = CLAY_CORNER_RADIUS(6),
+            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
+        }) {
+            CLAY_TEXT(CLAY_STRING("COMPANION TOOL (STANDALONE - NOT A MOD)"), CLAY_TEXT_CONFIG({
+                .fontId = 1, .fontSize = 11, .textColor = c_col(pal->text_accent_blue)
+            }));
+            CLAY(CLAY_ID("ModSrcSep2"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } }, .backgroundColor = c_col(pal->card_border) }) {}
+            CLAY(CLAY_ID("ModSrcZPRow"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 12, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+            }) {
+                CLAY(CLAY_ID("ModSrcZPInfo"), {
+                    .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 3 }
+                }) {
+                    CLAY(CLAY_ID("ModSrcZPTitleRow"), {
+                        .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                    }) {
+                        CLAY_TEXT(CLAY_STRING("ZuPather"), CLAY_TEXT_CONFIG({
+                            .fontId = 1, .fontSize = 12, .textColor = c_col(pal->text_primary), .wrapMode = CLAY_TEXT_WRAP_NONE
+                        }));
+                        CLAY(CLAY_ID("ModSrcZPPill"), {
+                            .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(17) }, .padding = { 6, 6, 0, 0 }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
+                            .backgroundColor = c_col(zp_inst ? pill_ok_bg : pill_tl_bg),
+                            .cornerRadius = CLAY_CORNER_RADIUS(3)
+                        }) {
+                            CLAY_TEXT(c_str(zp_inst ? "Installed" : "Standalone Tool"), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 10, .textColor = c_col(zp_inst ? pill_ok_fg : pill_tl_fg), .wrapMode = CLAY_TEXT_WRAP_NONE
+                            }));
+                        }
+                    }
+                    CLAY_TEXT(CLAY_STRING("Vector path editor & asset composer installed separately in extras/tools/ZuPather/."),
+                              CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 11, .lineHeight = 15, .textColor = c_col(pal->text_secondary) }));
+                }
+                build_zc_btn("BtnModSrcZP", 0, zp_inst ? "Open / Launch..." : "Install...", ZL_BTN_NEUTRAL, true,
+                             112.0f, ZL_UI_MODAL_BTN_H, false, 11, pal, dark, on_click_open_zupather, st);
+            }
+        }
+
+        /* Card 3: Custom Local / Offline Mod or Patch */
+        CLAY(CLAY_ID("ModSrcCardLocal"), {
+            .layout = {
+                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                .padding = { 14, 14, 11, 11 },
+                .childGap = 8
+            },
+            .backgroundColor = c_col(pal->card_bg),
+            .cornerRadius = CLAY_CORNER_RADIUS(6),
+            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
+        }) {
+            CLAY_TEXT(CLAY_STRING("CUSTOM LOCAL / OFFLINE MOD OR PATCH"), CLAY_TEXT_CONFIG({
+                .fontId = 1, .fontSize = 11, .textColor = c_col(pal->text_accent_blue)
+            }));
+            CLAY(CLAY_ID("ModSrcSep3"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } }, .backgroundColor = c_col(pal->card_border) }) {}
+            CLAY_TEXT(CLAY_STRING("Install any custom mod or patch from a local archive (.zip, .rar, .7z, .tar) or extracted folder."),
+                      CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 11, .lineHeight = 15, .textColor = c_col(pal->text_secondary) }));
+            CLAY(CLAY_ID("ModSrcLocalBtns"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8 }
+            }) {
+#ifdef __ANDROID__
+                build_zc_btn("BtnPickModUnified", 0, "Browse Local File / Folder...", ZL_BTN_NEUTRAL, true,
+                             0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_pick_mod_unified, st);
+#else
+                build_zc_btn("BtnPickModArch", 0, "Select Archive...", ZL_BTN_NEUTRAL, true,
+                             0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_pick_mod_archive, st);
+                build_zc_btn("BtnPickModFolder", 0, "Select Folder...", ZL_BTN_NEUTRAL, true,
+                             0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_pick_mod_dir, st);
+#endif
+            }
+        }
+
         CLAY(CLAY_ID("ModSrcFoot"), {
             .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8 }
         }) {
             CLAY(CLAY_ID("ModSrcFootSp"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
-            build_zc_btn("BtnModSrcCancel", 0, "Cancel", ZL_BTN_NEUTRAL, true,
+            build_zc_btn("BtnModSrcCancel", 0, "Close", ZL_BTN_NEUTRAL, true,
                          88.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
         }
     } else if (st->modal == ZL_MODAL_MOD_CONFIRM) {
@@ -2903,7 +3156,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
     }
 
     static char s_dir_ellip[ZL_PATH_MAX];
-    int path_chars = (int)((win_w - 310.0f) / 7.5f);
+    int path_chars = (int)((win_w - 340.0f) / 8.2f);
     if (path_chars < 22) path_chars = 22;
     if (path_chars > 96) path_chars = 96;
     middle_ellipsize_chars(st->game_root[0] ? st->game_root : "(Click Browse... to select Zuma Deluxe folder)",
@@ -3137,8 +3390,10 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
             }
         }) {
             /* CARD 1: LAUNCHER CONFIGURATION */
-            float cfg_pct_or_h = (win_h - 165.0f) * 0.65f;
-            if (cfg_pct_or_h < 270.0f) cfg_pct_or_h = 270.0f;
+            float ws_avail = win_h - 178.0f - 10.0f;
+            float cfg_pct_or_h = (ws_avail + 86.0f) * 0.5f;
+            if (cfg_pct_or_h < 256.0f) cfg_pct_or_h = 256.0f;
+            if (cfg_pct_or_h > ws_avail - 160.0f && ws_avail > 420.0f) cfg_pct_or_h = ws_avail - 160.0f;
             CLAY(CLAY_ID("ZCCardConfig"), {
                 .layout = {
                     .layoutDirection = CLAY_TOP_TO_BOTTOM,
@@ -3219,12 +3474,8 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                     }
                     build_zc_btn("BtnSetupSep", 0, sep_label, sep_enabled ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
                                  sep_enabled, 0.0f, 24.0f, true, 11, pal, dark, on_click_setup_separate, st);
-                    build_zc_btn("BtnInstallZC", 0, "Install ZuCompleluxe...", ZL_BTN_PRIMARY_BLUE,
-                                 inst_enabled, 0.0f, 24.0f, true, 11, pal, dark, on_click_open_zc_modal, st);
-                    build_zc_btn("BtnInstallMod", 0, "Install Mod / Patch...", ZL_BTN_NEUTRAL,
+                    build_zc_btn("BtnInstallMod", 0, "Install Mod / Patch...", ZL_BTN_PRIMARY_BLUE,
                                  inst_enabled, 0.0f, 24.0f, true, 11, pal, dark, on_click_open_mod_installer, st);
-                    build_zc_btn("BtnOpenZuPather", 0, "ZuPather...", ZL_BTN_NEUTRAL,
-                                 !st->busy, 96.0f, 24.0f, false, 11, pal, dark, on_click_open_zupather, st);
                 }
 
                 /* Row 3: Dual Rectangular Scrollable Panes (Left = Zuma Mods | Right = Zuma Patches) */
@@ -3320,7 +3571,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                         }
                                         if (sel || mhov) {
                                             build_zc_btn("DelMod", (uint32_t)i, "Remove", ZL_BTN_DANGER, !st->busy,
-                                                         50.0f, 18.0f, false, 10, pal, dark, on_click_del_mod, &s_mod_row_ctx[i]);
+                                                         58.0f, 18.0f, false, 10, pal, dark, on_click_del_mod, &s_mod_row_ctx[i]);
                                         }
                                     }
                                 }
@@ -3332,6 +3583,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                     }
 
                     /* RIGHT PANE: Zuma Patches */
+                    bool patch_locked = is_patch_locked_by_mod(st);
                     CLAY(CLAY_ID("ZLPatchesCol"), {
                         .layout = {
                             .layoutDirection = CLAY_TOP_TO_BOTTOM,
@@ -3347,7 +3599,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                             }));
                             CLAY(CLAY_ID("ZLPatchesSp"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
                             build_zc_btn("BtnClearPatch", 0, "Clear", ZL_BTN_NEUTRAL,
-                                         (!st->busy && st->cfg.selected_patch[0] != '\0'),
+                                         (!st->busy && st->cfg.selected_patch[0] != '\0' && !patch_locked),
                                          52.0f, 19.0f, false, 11, pal, dark, on_click_patch_none, st);
                         }
                         CLAY(CLAY_ID("ZLPatchesListBox"), {
@@ -3414,9 +3666,20 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                                 .wrapMode = CLAY_TEXT_WRAP_NONE
                                             }));
                                         }
-                                        if (sel || phov) {
+                                        bool row_locked = patch_locked && sel && is_compleluxe_patch_name(it->name);
+                                        if (row_locked) {
+                                            CLAY(CLAY_IDI("PatchReqBadge", (uint32_t)i), {
+                                                .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(17) }, .padding = { 6, 6, 0, 0 }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
+                                                .backgroundColor = c_col(pal->ver_badge_bg),
+                                                .cornerRadius = CLAY_CORNER_RADIUS(3)
+                                            }) {
+                                                CLAY_TEXT(CLAY_STRING("Required"), CLAY_TEXT_CONFIG({
+                                                    .fontId = 1, .fontSize = 10, .textColor = c_col(pal->text_accent_blue), .wrapMode = CLAY_TEXT_WRAP_NONE
+                                                }));
+                                            }
+                                        } else if (sel || phov) {
                                             build_zc_btn("DelPatch", (uint32_t)i, "Remove", ZL_BTN_DANGER, !st->busy,
-                                                         50.0f, 18.0f, false, 10, pal, dark, on_click_del_patch, &s_patch_row_ctx[i]);
+                                                         58.0f, 18.0f, false, 10, pal, dark, on_click_del_patch, &s_patch_row_ctx[i]);
                                         }
                                     }
                                 }
@@ -3483,7 +3746,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                 .wrapMode = CLAY_TEXT_WRAP_NONE
                             }));
                         }
-                        st->console_content_h = (float)st->log_count * 18.0f + 6.0f;
+                        st->console_content_h = (float)st->log_count * 18.5f + 12.0f;
                     }
                     render_vertical_scrollbar("ZLConSBTrack", "ZLConSBThumb",
                                               st->console_view_h, st->console_content_h, st->console_scroll_y, dark);
@@ -3493,12 +3756,15 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
 
         /* 5. Footer Status + Action Row (1:1 ZuCompleluxe ZCFooter parity) */
         uint32_t led_col = pal->text_dim;
-        if (st->report.state == ZL_STATE_VANILLA) led_col = pal->text_accent_green;
+        if (st->busy) led_col = pal->text_accent_blue;
+        else if (st->report.state == ZL_STATE_VANILLA) led_col = pal->text_accent_green;
         else if (sep_enabled) led_col = pal->text_accent_amber;
         else if (st->report.state == ZL_STATE_MISSING_ASSETS) led_col = pal->text_accent_red;
 
         const char *short_status = "Select Zuma Deluxe folder";
-        if (st->report.state == ZL_STATE_VANILLA) {
+        if (st->busy) {
+            short_status = st->busy_title[0] ? st->busy_title : "Working...";
+        } else if (st->report.state == ZL_STATE_VANILLA) {
             short_status = st->mods_mode ? "Ready to launch selected Mod/Patch" : "Ready (Vanilla Zuma Deluxe)";
         } else if (st->report.state == ZL_STATE_PATCHED_FULL || st->report.state == ZL_STATE_PATCHED_ONLY) {
             short_status = "Patched root in ./ (Click Separate)";
@@ -3617,9 +3883,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                 if (st->open_menu == 1) {
                     build_menu_dropdown_item_ex("MFDir", 0, "Select Game Folder...", "Ctrl+O", !st->busy, false, false, false, pal, dark, on_click_folder, st);
                     build_menu_dropdown_item_ex("MFSep", 0, sep_label, "Ctrl+S", sep_enabled, false, false, false, pal, dark, on_click_setup_separate, st);
-                    build_menu_dropdown_item_ex("MFZC", 0, "Install ZuCompleluxe...", "Ctrl+I", inst_enabled, false, false, false, pal, dark, on_click_open_zc_modal, st);
                     build_menu_dropdown_item_ex("MFMod", 0, "Install Mod / Patch...", "Ctrl+M", inst_enabled, false, false, false, pal, dark, on_click_open_mod_installer, st);
-                    build_menu_dropdown_item_ex("MFZP", 0, "Download ZuPather...", NULL, !st->busy, false, false, false, pal, dark, on_click_open_zupather, st);
                     build_menu_dropdown_item_ex("MFLaunch", 0, "Launch Zuma", "Ctrl+L", launch_enabled, false, false, false, pal, dark, on_click_launch, st);
                     build_menu_dropdown_sep("MFSep1", pal);
                     build_menu_dropdown_item_ex("MFExit", 0, "Exit", "Alt+F4", true, false, false, false, pal, dark, on_click_exit, st);

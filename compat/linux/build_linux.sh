@@ -246,7 +246,7 @@ rm -f "$BUILD_BASE/AppRun.c"
 chmod 0755 "$APPDIR/AppRun"
 
 RUNTIME_BIN="$(ensure_appimage_runtime)"
-mksquashfs "$APPDIR" "$SQUASH" -root-owned -noappend -comp zstd -Xcompression-level 3 -b 128K >/dev/null
+mksquashfs "$APPDIR" "$SQUASH" -root-owned -noappend -comp zstd -Xcompression-level 6 -b 256K >/dev/null
 cat "$RUNTIME_BIN" "$SQUASH" > "$TMP_APPIMAGE"
 chmod 0755 "$TMP_APPIMAGE"
 cp "$TMP_APPIMAGE" "$OUT_APPIMAGE"

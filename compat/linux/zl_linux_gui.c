@@ -1258,6 +1258,11 @@ int main(int argc, char **argv) {
         } else if (strcmp(cli_modal, "prefs") == 0) g_ui.modal = ZL_MODAL_PREFERENCES;
         else if (strcmp(cli_modal, "shortcuts") == 0) g_ui.modal = ZL_MODAL_SHORTCUTS;
         else if (strcmp(cli_modal, "about") == 0) g_ui.modal = ZL_MODAL_ABOUT;
+        else if (strcmp(cli_modal, "delconfirm") == 0) {
+            g_ui.del_confirm_is_patch = false;
+            snprintf(g_ui.del_confirm_name, sizeof(g_ui.del_confirm_name), "Zuma Compleluxe");
+            g_ui.modal = ZL_MODAL_DELETE_CONFIRM;
+        }
     }
 
     if (cli_screenshot && cli_screenshot[0]) {
@@ -1278,7 +1283,7 @@ int main(int argc, char **argv) {
             float dens = (sw > 0 && dw > 0) ? ((float)dw / (float)sw) : 1.0f;
             zc_clay_gles_resize(dw, dh, dens);
         }
-        for (int f = 0; f < 3; ++f) {
+        for (int f = 0; f < 4; ++f) {
             if (zc_clay_gles_begin_frame(cr, cg, cb)) {
                 float lw = zc_clay_gles_logical_w();
                 float lh = zc_clay_gles_logical_h();
@@ -1292,8 +1297,11 @@ int main(int argc, char **argv) {
                     zl_ui_build_clay_tree(&g_ui, lw, lh, -1.0f, -1.0f, false, 0.0f);
                 }
                 Clay_RenderCommandArray cmds = Clay_EndLayout(0.016f);
+                if (!shot_modal) {
+                    zl_ui_sync_scroll_metrics(&g_ui);
+                }
                 zc_clay_gles_render_commands(cmds);
-                if (f == 2) {
+                if (f == 3) {
                     int pw = 0, ph = 0;
                     SDL_GL_GetDrawableSize(g_win, &pw, &ph);
                     if (pw > 0 && ph > 0) {
@@ -1620,6 +1628,10 @@ int main(int argc, char **argv) {
                     Clay_BeginLayout();
                     zl_ui_build_clay_tree(&g_ui, lw, lh, ux, uy, !g_modal_win && clicked_main, wheel_dy);
                     Clay_RenderCommandArray cmds = Clay_EndLayout(dt);
+                    if (zl_ui_sync_scroll_metrics(&g_ui)) {
+                        g_main_dirty = 1;
+                        g_dirty = 1;
+                    }
                     zc_clay_gles_render_commands(cmds);
                     zc_clay_gles_end_frame();
                 }

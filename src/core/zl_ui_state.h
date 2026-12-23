@@ -29,7 +29,8 @@ typedef enum {
     ZL_MODAL_SHORTCUTS,
     ZL_MODAL_COFFEE,
     ZL_MODAL_PROGRESS,
-    ZL_MODAL_ABOUT
+    ZL_MODAL_ABOUT,
+    ZL_MODAL_DELETE_CONFIRM
 } ZlModalKind;
 
 typedef enum {
@@ -99,6 +100,7 @@ typedef struct {
     float               console_scroll_y;
     float               console_content_h;
     float               console_view_h;
+    bool                scroll_console_to_bottom;
     float               modal_scroll_y;
     int                 copy_log_ticks;
     bool                pointer_down;
@@ -113,6 +115,9 @@ typedef struct {
     int                 mod_cand_idx;
     ZlPackageKind       mod_kind_override;
     char                mod_custom_name[128];
+
+    bool                del_confirm_is_patch;
+    char                del_confirm_name[128];
 
     ZlZcInstallOpts     zc_opts;
     bool                busy;
@@ -171,6 +176,7 @@ const ZlThemePalette *zl_ui_palette(int theme);
 
 /* Platform-agnostic Clay UI construction (must be wrapped in Clay_BeginLayout / Clay_EndLayout). */
 void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointer_x, float pointer_y, bool pointer_down, float wheel_delta);
+bool zl_ui_sync_scroll_metrics(ZlUiState *st);
 
 /* Desktop native-window modal specification & Clay tree (used by Linux/Win32 separate modal window). */
 bool zl_ui_get_modal_spec(const ZlUiState *st, int *out_kind, char *out_title, size_t title_cap, int *out_w, int *out_h);

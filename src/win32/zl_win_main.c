@@ -206,6 +206,12 @@ static void render_clay_to_dib(int w, int h, bool pointer_down_state, bool is_mo
         zl_ui_build_clay_tree(&g_app.ui, (float)w, (float)h, mx, my, pointer_down_state, g_app.wheel_dy);
     }
     Clay_RenderCommandArray cmds = Clay_EndLayout(0.016f);
+    if (!is_modal) {
+        if (zl_ui_sync_scroll_metrics(&g_app.ui)) {
+            g_app.dirty = true;
+            if (g_app.hwnd) InvalidateRect(g_app.hwnd, NULL, FALSE);
+        }
+    }
 
     const ZlThemePalette *pal = zl_ui_palette(g_app.ui.cfg.theme);
     uint32_t bg_hex = is_modal ? pal->bar_bg : pal->workspace_bg;

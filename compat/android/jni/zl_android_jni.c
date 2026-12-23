@@ -648,6 +648,7 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeRenderFrame(JNIEnv *env, jcl
         Clay_BeginLayout();
         zl_ui_build_clay_tree(&s_ui, lw, lh, s_ptr_x, s_ptr_y, clk, wdy);
         Clay_RenderCommandArray cmds = Clay_EndLayout(dt_sec > 0.0f ? dt_sec : 0.016f);
+        if (zl_ui_sync_scroll_metrics(&s_ui)) s_dirty = true;
         zc_clay_gles_render_commands(cmds);
         zc_clay_gles_end_frame();
         dispatch_pending_action_locked();

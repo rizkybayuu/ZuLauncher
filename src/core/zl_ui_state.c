@@ -344,6 +344,11 @@ static bool has_any_compleluxe_installed(const ZlUiState *st) {
     return false;
 }
 
+static void sync_mods_mode_from_selection(ZlUiState *st) {
+    if (!st) return;
+    st->mods_mode = (st->cfg.selected_mod[0] != '\0' || st->cfg.selected_patch[0] != '\0');
+}
+
 void zl_ui_refresh(ZlUiState *st) {
     if (!st) return;
     zl_validate_zuma_dir(st->game_root, &st->report);
@@ -377,9 +382,7 @@ void zl_ui_refresh(ZlUiState *st) {
             }
         }
     }
-    if (st->cfg.selected_mod[0] != '\0' || st->cfg.selected_patch[0] != '\0') {
-        st->mods_mode = true;
-    }
+    sync_mods_mode_from_selection(st);
 }
 
 void zl_ui_set_game_dir(ZlUiState *st, const char *dir_path) {
@@ -1036,16 +1039,28 @@ static void on_click_seg_mods(Clay_ElementId id, Clay_PointerData pd, void *ud) 
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
         st->open_menu = 0;
-        st->mods_mode = true;
+        if (st->catalog.mod_count == 0 && st->catalog.patch_count == 0) {
+            st->mods_mode = false;
+            zl_ui_push_log(st, "[INFO] No Mods or Patches installed in extras/.");
+            return;
+        }
         if (!st->cfg.selected_mod[0] && !st->cfg.selected_patch[0]) {
-            if (st->catalog.patch_count > 0) {
-                snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", st->catalog.patches[0].name);
-            }
             if (st->catalog.mod_count > 0) {
                 snprintf(st->cfg.selected_mod, sizeof(st->cfg.selected_mod), "%s", st->catalog.mods[0].name);
             }
+            if (st->cfg.selected_mod[0] && is_compleluxe_mod_name(st->cfg.selected_mod)) {
+                const char *req_p = find_compleluxe_patch_name(st);
+                if (req_p) {
+                    snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", req_p);
+                } else if (st->catalog.patch_count > 0) {
+                    snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", st->catalog.patches[0].name);
+                }
+            } else if (st->catalog.patch_count > 0) {
+                snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", st->catalog.patches[0].name);
+            }
             zl_config_save(st->game_root, &st->cfg);
         }
+        sync_mods_mode_from_selection(st);
         zl_ui_push_log(st, "[SELECT] Mode: Mods & Patches (extras/ overlay active).");
     }
 }
@@ -1245,8 +1260,11 @@ static void on_click_mod_none(Clay_ElementId id, Clay_PointerData pd, void *ud) 
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy && st->cfg.selected_mod[0]) {
         st->open_menu = 0;
         st->cfg.selected_mod[0] = '\0';
-        st->mods_mode = (st->cfg.selected_patch[0] != '\0');
+        sync_mods_mode_from_selection(st);
         zl_config_save(st->game_root, &st->cfg);
+        if (!st->mods_mode) {
+            zl_ui_push_log(st, "[SELECT] Cleared selection -> switched to Vanilla mode.");
+        }
     }
 }
 
@@ -1260,8 +1278,11 @@ static void on_click_patch_none(Clay_ElementId id, Clay_PointerData pd, void *ud
         }
         st->open_menu = 0;
         st->cfg.selected_patch[0] = '\0';
-        st->mods_mode = (st->cfg.selected_mod[0] != '\0');
+        sync_mods_mode_from_selection(st);
         zl_config_save(st->game_root, &st->cfg);
+        if (!st->mods_mode) {
+            zl_ui_push_log(st, "[SELECT] Cleared selection -> switched to Vanilla mode.");
+        }
     }
 }
 
@@ -1313,9 +1334,14 @@ static void on_click_mod_item(Clay_ElementId id, Clay_PointerData pd, void *ud) 
         st->open_menu = 0;
         if (st->mods_mode && strcmp(st->cfg.selected_mod, nm) == 0) {
             st->cfg.selected_mod[0] = '\0';
+            sync_mods_mode_from_selection(st);
             zl_config_save(st->game_root, &st->cfg);
-            char msg[220];
-            snprintf(msg, sizeof(msg), "[SELECT] Deselected mod '%s'.", nm);
+            char msg[256];
+            if (!st->mods_mode) {
+                snprintf(msg, sizeof(msg), "[SELECT] Deselected mod '%s' -> switched to Vanilla mode.", nm);
+            } else {
+                snprintf(msg, sizeof(msg), "[SELECT] Deselected mod '%s'.", nm);
+            }
             zl_ui_push_log(st, msg);
             return;
         }
@@ -1352,7 +1378,15 @@ static void on_click_patch_item(Clay_ElementId id, Clay_PointerData pd, void *ud
                 return;
             }
             st->cfg.selected_patch[0] = '\0';
+            sync_mods_mode_from_selection(st);
             zl_config_save(st->game_root, &st->cfg);
+            char msg[256];
+            if (!st->mods_mode) {
+                snprintf(msg, sizeof(msg), "[SELECT] Deselected patch '%s' -> switched to Vanilla mode.", nm);
+            } else {
+                snprintf(msg, sizeof(msg), "[SELECT] Deselected patch '%s'.", nm);
+            }
+            zl_ui_push_log(st, msg);
             return;
         }
         if (locked && !is_compleluxe_patch_name(nm)) {
@@ -4587,12 +4621,13 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                 .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
 #endif
             }) {
+                bool has_extras = (st->catalog.mod_count > 0 || st->catalog.patch_count > 0);
                 bool v_on = !st->mods_mode;
                 bool m_on = st->mods_mode;
                 Clay_ElementId v_eid = CLAY_ID("ZCSegVanilla");
                 Clay_ElementId m_eid = CLAY_ID("ZCSegMods");
                 bool hov_v = !st->busy && !v_on && Clay_PointerOver(v_eid);
-                bool hov_m = !st->busy && !m_on && Clay_PointerOver(m_eid);
+                bool hov_m = !st->busy && has_extras && !m_on && Clay_PointerOver(m_eid);
                 uint32_t act_fg = dark ? 0x121418FFu : 0xFFFFFFFFu;
                 uint32_t in_bg = dark ? 0x242830FFu : 0xECF0F6FFu;
                 uint32_t hv_bg = dark ? 0x2D3441FFu : 0xDEE4EEFFu;
@@ -4627,10 +4662,10 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                         ? (Clay_BorderElementConfig){ 0 }
                         : (Clay_BorderElementConfig){ .width = { .right = 1, .top = 1, .bottom = 1 }, .color = c_col(pal->btn_border) }
                 }) {
-                    if (!st->busy) Clay_OnHover(on_click_seg_mods, st);
+                    if (!st->busy && has_extras) Clay_OnHover(on_click_seg_mods, st);
                     CLAY_TEXT(CLAY_STRING("Mods & Patches"), CLAY_TEXT_CONFIG({
                         .fontId = m_on ? 1 : 0, .fontSize = 13,
-                        .textColor = c_col(m_on ? act_fg : (hov_m ? pal->text_primary : pal->text_secondary)),
+                        .textColor = c_col(m_on ? act_fg : (!has_extras ? pal->text_dim : (hov_m ? pal->text_primary : pal->text_secondary))),
                         .wrapMode = CLAY_TEXT_WRAP_NONE
                     }));
                 }

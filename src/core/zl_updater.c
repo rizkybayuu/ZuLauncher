@@ -880,7 +880,7 @@ bool zl_apply_zucompleluxe_update(
 
     if (logger) {
         char m[320];
-        snprintf(m, sizeof(m), "[UPDATE] Downloading %s (%s)...", bn, chk->compleluxe.tag);
+        snprintf(m, sizeof(m), "[UPDATE] Downloading %s (%s) and auto-repatching into extras/...", bn, chk->compleluxe.tag);
         logger(m, log_ctx);
     }
     if (!zl_download_release_asset(&chk->compleluxe, auth, hooks->http, pkg_path, logger, log_ctx)) {
@@ -890,7 +890,7 @@ bool zl_apply_zucompleluxe_update(
 
     ZlZcInstallOpts opts;
     memset(&opts, 0, sizeof(opts));
-    opts.is_lite = ci_contains_u(bn, "-lite") || chk->installed_zc_is_lite;
+    opts.is_lite = chk->installed_zc_valid ? chk->installed_zc_is_lite : ci_contains_u(bn, "-lite");
     opts.full_game = chk->installed_zc_valid ? chk->installed_zc_full_game : true;
     opts.target_w = chk->installed_zc_w > 0 ? chk->installed_zc_w : 1200;
     opts.target_h = chk->installed_zc_h > 0 ? chk->installed_zc_h : 675;
@@ -905,6 +905,12 @@ bool zl_apply_zucompleluxe_update(
             game_root, slot, opts.is_lite, chk->compleluxe.tag,
             opts.full_game, opts.target_w, opts.target_h, opts.official_spheres,
             (chk->compleluxe.provider == ZL_PROV_GITLAB) ? "gitlab" : "github");
+        if (logger) {
+            char dm[256];
+            snprintf(dm, sizeof(dm), "[DONE] ZuCompleluxe %s updated & auto-repatched - ready to play!",
+                     chk->compleluxe.tag[0] ? chk->compleluxe.tag : "latest");
+            logger(dm, log_ctx);
+        }
     }
     zl_rm_tree(tmp_dir);
     return ok;

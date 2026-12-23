@@ -383,6 +383,24 @@ void zl_ui_refresh(ZlUiState *st) {
         }
     }
     sync_mods_mode_from_selection(st);
+
+    /* Keep installed ZuCompleluxe update metadata in sync after install/update/remove */
+    bool zc_present = false, zc_lite = false, zc_fg = true, zc_off_sph = true;
+    int zc_w = 1200, zc_h = 675;
+    char zc_tag[64] = { 0 };
+    zl_zc_read_installed_meta(st->game_root, &zc_present, &zc_lite, zc_tag, sizeof(zc_tag),
+                              &zc_fg, &zc_w, &zc_h, &zc_off_sph);
+    st->updates.installed_zc_valid = zc_present;
+    st->updates.installed_zc_is_lite = zc_lite;
+    st->updates.installed_zc_full_game = zc_fg;
+    st->updates.installed_zc_w = zc_w;
+    st->updates.installed_zc_h = zc_h;
+    st->updates.installed_zc_official_spheres = zc_off_sph;
+    snprintf(st->updates.installed_zc_tag, sizeof(st->updates.installed_zc_tag), "%s", zc_tag);
+    if (st->updates.checked && st->updates.compleluxe.has_release) {
+        st->updates.compleluxe.update_available =
+            (!zc_present || !zc_tag[0] || zl_compare_semver(st->updates.compleluxe.tag, zc_tag) > 0);
+    }
 }
 
 void zl_ui_set_game_dir(ZlUiState *st, const char *dir_path) {

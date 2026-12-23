@@ -412,7 +412,7 @@ static void render_clay_to_dib(int w, int h, bool pointer_down_state, bool is_mo
     }
 }
 
-/* Native Windows Folder Picker: SHBrowseForFolderA with BIF_EDITBOX + modern styling (0 Vista static deps) */
+/* Native Windows Folder Picker: 1:1 ZuCompleluxe COM IFileOpenDialog (FOS_PICKFOLDERS, 0 Vista static deps) + XP SHBrowseForFolderA fallback */
 static int CALLBACK browse_cb(HWND hwnd, UINT uMsg, LPARAM lParam, LPARAM lpData) {
     (void)lParam;
     if (uMsg == BFFM_INITIALIZED && lpData) {
@@ -422,28 +422,133 @@ static int CALLBACK browse_cb(HWND hwnd, UINT uMsg, LPARAM lParam, LPARAM lpData
 }
 
 static bool pick_folder_dialog(HWND owner, const char *title, const char *init_dir, char *out_path, size_t cap) {
-    BROWSEINFOA bi;
-    memset(&bi, 0, sizeof(bi));
-    bi.hwndOwner = owner;
-    bi.lpszTitle = title;
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
-    bi.lpfn = browse_cb;
-    bi.lParam = (LPARAM)(init_dir && init_dir[0] ? init_dir : NULL);
+    if (!out_path || cap == 0) return false;
+    out_path[0] = '\0';
 
-    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    static const GUID s_CLSID_FileOpenDialog = { 0xdc1c5a9c, 0xe88a, 0x4dde, { 0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7 } };
+    static const GUID s_IID_IFileOpenDialog  = { 0xd57c7288, 0xd4ad, 0x4768, { 0xbe, 0x02, 0x9d, 0x96, 0x95, 0x32, 0xd9, 0x60 } };
+    static const GUID s_IID_IShellItem       = { 0x43826d1e, 0xe718, 0x42ee, { 0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe } };
 
-    LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
-    bool ok = false;
-    if (pidl) {
-        char buf[MAX_PATH] = { 0 };
-        if (SHGetPathFromIDListA(pidl, buf)) {
-            snprintf(out_path, cap, "%s", buf);
-            ok = true;
+    enum {
+        ZL_FOS_PICKFOLDERS     = 0x20,
+        ZL_FOS_FORCEFILESYSTEM = 0x40,
+        ZL_FOS_PATHMUSTEXIST   = 0x800,
+        ZL_SIGDN_FILESYSPATH   = (int)0x80058000u
+    };
+
+    typedef struct ZL_IShellItem ZL_IShellItem;
+    typedef struct ZL_IShellItemVtbl {
+        HRESULT (STDMETHODCALLTYPE *QueryInterface)(ZL_IShellItem *This, REFIID riid, void **ppvObject);
+        ULONG   (STDMETHODCALLTYPE *AddRef)(ZL_IShellItem *This);
+        ULONG   (STDMETHODCALLTYPE *Release)(ZL_IShellItem *This);
+        void   *BindToHandler;
+        void   *GetParent;
+        HRESULT (STDMETHODCALLTYPE *GetDisplayName)(ZL_IShellItem *This, int sigdnName, LPWSTR *ppszName);
+        void   *GetAttributes;
+        void   *Compare;
+    } ZL_IShellItemVtbl;
+    struct ZL_IShellItem { const ZL_IShellItemVtbl *lpVtbl; };
+
+    typedef struct ZL_IFileOpenDialog ZL_IFileOpenDialog;
+    typedef struct ZL_IFileOpenDialogVtbl {
+        HRESULT (STDMETHODCALLTYPE *QueryInterface)(ZL_IFileOpenDialog *This, REFIID riid, void **ppvObject);
+        ULONG   (STDMETHODCALLTYPE *AddRef)(ZL_IFileOpenDialog *This);
+        ULONG   (STDMETHODCALLTYPE *Release)(ZL_IFileOpenDialog *This);
+        HRESULT (STDMETHODCALLTYPE *Show)(ZL_IFileOpenDialog *This, HWND hwndOwner);
+        void   *SetFileTypes;
+        void   *SetFileTypeIndex;
+        void   *GetFileTypeIndex;
+        void   *Advise;
+        void   *Unadvise;
+        HRESULT (STDMETHODCALLTYPE *SetOptions)(ZL_IFileOpenDialog *This, DWORD fos);
+        HRESULT (STDMETHODCALLTYPE *GetOptions)(ZL_IFileOpenDialog *This, DWORD *pfos);
+        void   *SetDefaultFolder;
+        HRESULT (STDMETHODCALLTYPE *SetFolder)(ZL_IFileOpenDialog *This, ZL_IShellItem *psi);
+        void   *GetFolder;
+        void   *GetCurrentSelection;
+        void   *SetFileName;
+        void   *GetFileName;
+        HRESULT (STDMETHODCALLTYPE *SetTitle)(ZL_IFileOpenDialog *This, LPCWSTR pszTitle);
+        HRESULT (STDMETHODCALLTYPE *SetOkButtonLabel)(ZL_IFileOpenDialog *This, LPCWSTR pszText);
+        void   *SetFileNameLabel;
+        HRESULT (STDMETHODCALLTYPE *GetResult)(ZL_IFileOpenDialog *This, ZL_IShellItem **ppsi);
+    } ZL_IFileOpenDialogVtbl;
+    struct ZL_IFileOpenDialog { const ZL_IFileOpenDialogVtbl *lpVtbl; };
+
+    HRESULT hr_co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    ZL_IFileOpenDialog *pfd = NULL;
+    HRESULT hr = CoCreateInstance(&s_CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &s_IID_IFileOpenDialog, (void **)&pfd);
+    bool picked = false;
+
+    if (SUCCEEDED(hr) && pfd) {
+        DWORD dwFlags = 0;
+        pfd->lpVtbl->GetOptions(pfd, &dwFlags);
+        pfd->lpVtbl->SetOptions(pfd, dwFlags | ZL_FOS_PICKFOLDERS | ZL_FOS_FORCEFILESYSTEM | ZL_FOS_PATHMUSTEXIST);
+        if (title && title[0]) {
+            wchar_t wtitle[256];
+            MultiByteToWideChar(CP_ACP, 0, title, -1, wtitle, 256);
+            pfd->lpVtbl->SetTitle(pfd, wtitle);
         }
-        CoTaskMemFree(pidl);
+        pfd->lpVtbl->SetOkButtonLabel(pfd, L"Select Folder");
+
+        if (init_dir && init_dir[0]) {
+            typedef HRESULT (WINAPI *PFN_SHCreateItemFromParsingName)(PCWSTR, void *, const GUID *, void **);
+            HMODULE hShell = GetModuleHandleA("shell32.dll");
+            if (hShell) {
+                PFN_SHCreateItemFromParsingName pfnSHCreate =
+                    (PFN_SHCreateItemFromParsingName)GetProcAddress(hShell, "SHCreateItemFromParsingName");
+                if (pfnSHCreate) {
+                    wchar_t winit[MAX_PATH];
+                    MultiByteToWideChar(CP_ACP, 0, init_dir, -1, winit, MAX_PATH);
+                    ZL_IShellItem *psi_folder = NULL;
+                    if (SUCCEEDED(pfnSHCreate(winit, NULL, &s_IID_IShellItem, (void **)&psi_folder)) && psi_folder) {
+                        pfd->lpVtbl->SetFolder(pfd, psi_folder);
+                        psi_folder->lpVtbl->Release(psi_folder);
+                    }
+                }
+            }
+        }
+
+        hr = pfd->lpVtbl->Show(pfd, owner);
+        if (SUCCEEDED(hr)) {
+            ZL_IShellItem *psi = NULL;
+            hr = pfd->lpVtbl->GetResult(pfd, &psi);
+            if (SUCCEEDED(hr) && psi) {
+                PWSTR pszPath = NULL;
+                hr = psi->lpVtbl->GetDisplayName(psi, ZL_SIGDN_FILESYSPATH, &pszPath);
+                if (SUCCEEDED(hr) && pszPath) {
+                    WideCharToMultiByte(CP_ACP, 0, pszPath, -1, out_path, (int)cap, NULL, NULL);
+                    CoTaskMemFree(pszPath);
+                    picked = (out_path[0] != '\0');
+                }
+                psi->lpVtbl->Release(psi);
+            }
+        }
+        pfd->lpVtbl->Release(pfd);
     }
-    if (SUCCEEDED(hr)) CoUninitialize();
-    return ok;
+
+    if (!picked && hr != (HRESULT)0x800704C7 && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        BROWSEINFOA bi;
+        memset(&bi, 0, sizeof(bi));
+        bi.hwndOwner = owner;
+        bi.lpszTitle = title;
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+        bi.lpfn = browse_cb;
+        bi.lParam = (LPARAM)(init_dir && init_dir[0] ? init_dir : NULL);
+
+        LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
+        if (pidl) {
+            char buf[MAX_PATH] = { 0 };
+            if (SHGetPathFromIDListA(pidl, buf)) {
+                snprintf(out_path, cap, "%s", buf);
+                picked = (out_path[0] != '\0');
+            }
+            CoTaskMemFree(pidl);
+        }
+    }
+
+    if (SUCCEEDED(hr_co)) CoUninitialize();
+    return picked;
 }
 
 static bool pick_file_dialog(HWND owner, const char *filter, const char *title, char *out_path, size_t cap) {

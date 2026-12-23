@@ -63,6 +63,7 @@ import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileReader;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
@@ -81,7 +82,7 @@ import java.util.Map;
 public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callback {
     private static final int ZRES_MAGIC = 0x53455A52; /* 'RZES' little-endian */
     private static final int GAMEPLAY_MODULE_COUNT = 19;
-    private static final String ZUCOMPLELUXE_VERSION = "v0.8.1";
+    private static final String ZUCOMPLELUXE_VERSION = "v0.8.2";
     private static final String GITHUB_URL = "https://github.com/rizkybayuu";
     private static final String GITLAB_URL = "https://gitlab.com/rizkybayuu";
 
@@ -1152,6 +1153,10 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         }
         if ("lite".equalsIgnoreCase(cfg.get("edition")) || getPackageName().endsWith(".lite")) {
             editionLite = 1;
+        } else if (!cfg.containsKey("edition")) {
+            String metaEd = readPatchMetaValue("edition");
+            if ("lite".equalsIgnoreCase(metaEd)) editionLite = 1;
+            else if ("full".equalsIgnoreCase(metaEd)) editionLite = 0;
         }
         if ("patch_only".equalsIgnoreCase(cfg.get("mode"))) {
             fullGameMode = 0;
@@ -2331,9 +2336,10 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         windowBox.setBackgroundColor(dlgBgCol);
         windowBox.setPadding(dp(this, 12), dp(this, 10), dp(this, 12), dp(this, 10));
 
+        String patchVer = getInstalledPatchVersion();
         String editionTag = (editionLite == 1)
-                ? "Lite " + ZUCOMPLELUXE_VERSION
-                : ZUCOMPLELUXE_VERSION;
+                ? "Lite " + patchVer
+                : patchVer;
         TextView title = new TextView(this);
         title.setText(String.format(Locale.US, "ZuCompleluxe %s - Module & Dependency Checker", editionTag));
         title.setTextColor(txtMainCol);
@@ -2527,9 +2533,10 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
 
         /* Group 1: Game & Patch Information (100% identical fields to Windows zumadllchecker.dll) */
         LinearLayout infoGroup = makeGroupCard("Game & Patch Information", dark, cardBgCol, borderCol, hdrCol);
+        String patchVerMeta = getInstalledPatchVersion();
         String patchDesc = (editionLite == 1)
-                ? ("ZuCompleluxe " + ZUCOMPLELUXE_VERSION + " Lite")
-                : ("ZuCompleluxe " + ZUCOMPLELUXE_VERSION);
+                ? ("ZuCompleluxe " + patchVerMeta + " Lite")
+                : ("ZuCompleluxe " + patchVerMeta);
         Runnable openDevGithub = new Runnable() {
             @Override
             public void run() {
@@ -2868,9 +2875,10 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         titleCol.addView(subtitle);
         headerRow.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
 
+        String patchVerErr = getInstalledPatchVersion();
         String editionTag = (editionLite == 1)
-                ? ("Lite " + ZUCOMPLELUXE_VERSION)
-                : ("ZuCompleluxe " + ZUCOMPLELUXE_VERSION);
+                ? ("Lite " + patchVerErr)
+                : ("ZuCompleluxe " + patchVerErr);
         GradientDrawable edPillBg = new GradientDrawable();
         edPillBg.setShape(GradientDrawable.RECTANGLE);
         edPillBg.setCornerRadius(dp(this, 4));
@@ -3083,7 +3091,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             public void onClick(View v) {
                 try {
                     boolean[] truncated = new boolean[1];
-                    String url = buildCrashIssueUrl(true, editionLite, safeTitle, safeReport, truncated);
+                    String url = buildCrashIssueUrl(true, editionLite, getInstalledPatchVersion(), safeTitle, safeReport, truncated);
                     if (truncated[0]) {
                         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                         if (cm != null) {
@@ -3110,7 +3118,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             public void onClick(View v) {
                 try {
                     boolean[] truncated = new boolean[1];
-                    String url = buildCrashIssueUrl(false, editionLite, safeTitle, safeReport, truncated);
+                    String url = buildCrashIssueUrl(false, editionLite, getInstalledPatchVersion(), safeTitle, safeReport, truncated);
                     if (truncated[0]) {
                         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                         if (cm != null) {
@@ -3238,10 +3246,36 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             statusOverlay.setVisibility(View.VISIBLE);
         }
 
+        final String patchFp = (exeFile != null && exeFile.isFile())
+                ? (exeFile.length() + ":" + exeFile.lastModified() + ":" + getInstalledPatchVersion())
+                : getInstalledPatchVersion();
         new Thread(new Runnable() {
             @Override
             public void run() {
                 if (exeFile != null && exeFile.isFile()) {
+                    File fpFile = new File(aotCacheDir, ".zl_patch_fp");
+                    String prevFp = "";
+                    if (fpFile.isFile()) {
+                        try (BufferedReader br = new BufferedReader(new FileReader(fpFile))) {
+                            String l = br.readLine();
+                            if (l != null) prevFp = l.trim();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (!patchFp.equals(prevFp)) {
+                        File[] stale = aotCacheDir.listFiles();
+                        if (stale != null) {
+                            for (File sf : stale) {
+                                if (sf.isFile() && sf.getName().endsWith(".so")) {
+                                    sf.delete();
+                                }
+                            }
+                        }
+                        try (FileOutputStream fos = new FileOutputStream(fpFile)) {
+                            fos.write(patchFp.getBytes("UTF-8"));
+                        } catch (Exception ignored) {
+                        }
+                    }
                     ZumaNativeBridge.nativeEnsureAotBundleSilent(
                             exeFile.getAbsolutePath(), targetAbi, aotCacheDir.getAbsolutePath());
                 }
@@ -3445,13 +3479,48 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         return super.onKeyUp(keyCode, event);
     }
 
+    private String readPatchMetaValue(String key) {
+        if (key == null || key.isEmpty()) return "";
+        List<File> cands = new ArrayList<>();
+        if (overlayPatchDir != null && !overlayPatchDir.isEmpty()) {
+            cands.add(new File(overlayPatchDir, ".zl_zc_meta.ini"));
+        }
+        String gd = (gameDir != null && !gameDir.isEmpty()) ? gameDir : defaultGameDir;
+        if (gd != null && !gd.isEmpty()) {
+            cands.add(new File(gd, "extras/patch/ZuCompleluxe/.zl_zc_meta.ini"));
+            cands.add(new File(gd, "extras/patch/ZuCompleluxe-lite/.zl_zc_meta.ini"));
+        }
+        String prefix = key + "=";
+        for (File f : cands) {
+            if (!f.isFile()) continue;
+            try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (line.startsWith(prefix)) {
+                        String val = line.substring(prefix.length()).trim();
+                        if (!val.isEmpty()) return val;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return "";
+    }
+
+    private String getInstalledPatchVersion() {
+        String tag = readPatchMetaValue("tag");
+        return !tag.isEmpty() ? tag : ZUCOMPLELUXE_VERSION;
+    }
+
     private static String buildCrashIssueUrl(boolean isGitHub, int editionLite,
+                                             String patchVer,
                                              String safeTitle, String safeReport,
                                              boolean[] outTruncated) throws java.io.UnsupportedEncodingException {
         final int maxUrlBytes = 7600;
+        String ver = (patchVer != null && !patchVer.isEmpty()) ? patchVer : ZUCOMPLELUXE_VERSION;
         String repo = (editionLite == 1) ? "ZuCompleluxe-lite" : "ZuCompleluxe";
         String issueTitle = "[Crash][" + ((editionLite == 1) ? "Lite " : "Full ")
-                + ZUCOMPLELUXE_VERSION + " Android] " + safeTitle;
+                + ver + " Android] " + safeTitle;
         String baseUrl = isGitHub
                 ? ("https://github.com/rizkybayuu/" + repo + "/issues/new")
                 : ("https://gitlab.com/rizkybayuu/" + repo + "/-/issues/new");

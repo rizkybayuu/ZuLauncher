@@ -949,6 +949,19 @@ bool zl_install_zucompleluxe(
         zl_zc_write_installed_meta(
             game_root, patch_slot, eff.is_lite, installed_tag,
             full_mode, eff.target_w, eff.target_h, eff.official_spheres, installed_prov);
+
+        /* Invalidate stale AOT cache for this patch slot after fresh repatch */
+        char aot_base[ZL_PATH_MAX], aot_slot[ZL_PATH_MAX];
+        zl_path_join(aot_base, sizeof(aot_base), game_root, ZL_AOT_CACHE_REL);
+        zl_path_join(aot_slot, sizeof(aot_slot), aot_base, patch_slot);
+        zl_rm_tree(aot_slot);
+        if (logger) {
+            char rmsg[256];
+            snprintf(rmsg, sizeof(rmsg),
+                     "[REPATCH] Auto-repatched Vanilla Zuma -> extras/patch/%s (AOT cache refreshed).",
+                     patch_slot);
+            logger(rmsg, log_ctx);
+        }
     }
 
     zl_rm_tree(tmp_root);

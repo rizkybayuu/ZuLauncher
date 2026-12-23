@@ -810,6 +810,26 @@ static void *worker_thread_main(void *arg) {
                 } else {
                     unsetenv("ZL_NO_ZUMATEST_LOG");
                 }
+                char pver[64] = { 0 };
+                if (patch_dir[0]) {
+                    char mp[ZL_PATH_MAX];
+                    snprintf(mp, sizeof(mp), "%s/.zl_zc_meta.ini", patch_dir);
+                    FILE *mfp = fopen(mp, "r");
+                    if (mfp) {
+                        char ml[160];
+                        while (fgets(ml, sizeof(ml), mfp)) {
+                            if (strncmp(ml, "tag=", 4) == 0) {
+                                size_t ll = strlen(ml + 4);
+                                while (ll > 0 && (ml[4 + ll - 1] == '\n' || ml[4 + ll - 1] == '\r')) ml[4 + --ll] = '\0';
+                                snprintf(pver, sizeof(pver), "%s", ml + 4);
+                                break;
+                            }
+                        }
+                        fclose(mfp);
+                    }
+                }
+                if (pver[0]) setenv("ZL_PATCH_VER", pver, 1);
+                else unsetenv("ZL_PATCH_VER");
                 const char *av[18];
                 int ai = 0;
                 av[ai++] = runner_bin;

@@ -1025,10 +1025,12 @@ static Clay_RenderCommandArray build_checker_layout(
     bool gh_hover, bool gl_hover, bool quit_hover, bool run_hover, bool quit_down, bool run_down,
     float scroll_y, bool show_vsb, float v_thumb_y, float v_thumb_h, bool vsb_hover, bool vsb_drag
 ) {
-    static char s_patch_buf[64];
+    static char s_patch_buf[96];
     static char s_res_str[48];
-    if (is_lite) snprintf(s_patch_buf, sizeof(s_patch_buf), "ZuCompleluxe v0.8.1 Lite");
-    else         snprintf(s_patch_buf, sizeof(s_patch_buf), "ZuCompleluxe v0.8.1");
+    const char *pv = getenv("ZL_PATCH_VER");
+    if (!pv || !pv[0]) pv = "v0.8.2";
+    if (is_lite) snprintf(s_patch_buf, sizeof(s_patch_buf), "ZuCompleluxe %.32s Lite", pv);
+    else         snprintf(s_patch_buf, sizeof(s_patch_buf), "ZuCompleluxe %.32s", pv);
     snprintf(s_res_str, sizeof(s_res_str), "%d x %d", res->w, res->h);
 
     bool is_custom_assets = (res->has_zres && (res->w != 640 || res->h != 480));
@@ -1399,9 +1401,14 @@ int zc_linux_show_dll_checker(const char *exe_path, const char *game_dir, int is
     SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-    const char *title = is_lite
-        ? "ZuCompleluxe v0.8.1 Lite - Module & Dependency Checker"
-        : "ZuCompleluxe v0.8.1 - Module & Dependency Checker";
+    char title_buf[128];
+    const char *pv_t = getenv("ZL_PATCH_VER");
+    if (!pv_t || !pv_t[0]) pv_t = "v0.8.2";
+    snprintf(title_buf, sizeof(title_buf),
+             is_lite ? "ZuCompleluxe %.32s Lite - Module & Dependency Checker"
+                     : "ZuCompleluxe %.32s - Module & Dependency Checker",
+             pv_t);
+    const char *title = title_buf;
 
     Uint32 wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
     SDL_Window *win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,

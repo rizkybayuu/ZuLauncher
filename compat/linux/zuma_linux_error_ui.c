@@ -17,8 +17,13 @@
 #define ZER_LINE_CAP    512
 
 #ifndef ZUCOMPLELUXE_VERSION
-#define ZUCOMPLELUXE_VERSION "v0.8.1"
+#define ZUCOMPLELUXE_VERSION "v0.8.2"
 #endif
+
+static const char *zer_patch_version(void) {
+    const char *pv = getenv("ZL_PATCH_VER");
+    return (pv && pv[0]) ? pv : ZUCOMPLELUXE_VERSION;
+}
 
 typedef struct {
     /* Outer Anchor: zumadllchecker.dll (Checker palette) */
@@ -276,8 +281,11 @@ static bool zer_open_issue_url(const char *title, const char *summary,
                    : "https://gitlab.com/rizkybayuu/ZuCompleluxe/-/issues/new");
     const char *q_prefix = is_github ? "?title=" : "?issue[title]=";
     const char *q_mid    = is_github ? "&body="  : "&issue[description]=";
-    const char *ed_str = is_lite ? ("ZuCompleluxe Lite " ZUCOMPLELUXE_VERSION)
-                                 : ("ZuCompleluxe " ZUCOMPLELUXE_VERSION);
+    char ed_str_buf[96];
+    snprintf(ed_str_buf, sizeof(ed_str_buf),
+             is_lite ? "ZuCompleluxe Lite %.32s" : "ZuCompleluxe %.32s",
+             zer_patch_version());
+    const char *ed_str = ed_str_buf;
     const char *src_report = report_text ? report_text : "";
 
     char raw_t[200];
@@ -368,8 +376,11 @@ void zc_linux_show_error_report(const char *title, const char *summary,
     const char *use_summary = (summary && summary[0]) ? summary : "An unexpected error occurred.";
     const char *use_path    = (crash_path && crash_path[0]) ? crash_path : "crash.txt";
     const char *use_report  = (report_text && report_text[0]) ? report_text : use_summary;
-    const char *ed_badge    = is_lite ? ("ZuCompleluxe Lite " ZUCOMPLELUXE_VERSION)
-                                      : ("ZuCompleluxe " ZUCOMPLELUXE_VERSION);
+    char ed_badge_buf[96];
+    snprintf(ed_badge_buf, sizeof(ed_badge_buf),
+             is_lite ? "ZuCompleluxe Lite %.32s" : "ZuCompleluxe %.32s",
+             zer_patch_version());
+    const char *ed_badge = ed_badge_buf;
 
     char (*lines)[ZER_LINE_CAP] = (char (*)[ZER_LINE_CAP])calloc(ZER_MAX_LINES, sizeof(*lines));
     int line_cnt = 0;

@@ -24,6 +24,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.MotionEvent;
@@ -51,8 +52,10 @@ import java.util.List;
 import java.util.Locale;
 
 public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callback {
-    private static final int REQ_LEGACY_STORAGE = 1101;
-    private static final int REQ_ALL_FILES      = 1102;
+    private static final int REQ_LEGACY_STORAGE    = 1101;
+    private static final int REQ_ALL_FILES         = 1102;
+    private static final int REQ_OPEN_DOC_TREE     = 1103;
+    private static final int REQ_OPEN_DOC_TREE_MOD = 1104;
     private static final String PREFS_NAME      = "zulauncher_prefs";
     private static final String KEY_LAST_DIR    = "last_game_dir";
 
@@ -376,15 +379,32 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         if ("GRANT_STORAGE".equals(cmd)) {
             requestStoragePerm();
         } else if ("PICK_ZUMA_DIR".equals(cmd)) {
-            showFsPicker(LauncherNative.nativeGetGameDir(), true, false, null, new PathCallback() {
-                @Override public void onPicked(String p) {
-                    LauncherNative.nativeSetGameDir(p);
-                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LAST_DIR, p).apply();
-                    activeRenderUntilMs = System.currentTimeMillis() + 500L;
-                }
-            });
-        } else if ("PICK_MOD_UNIFIED".equals(cmd) || "PICK_MOD_DIR".equals(cmd) ||
-                   "PICK_PATCH_DIR".equals(cmd) || "PICK_MOD_ZIP".equals(cmd)) {
+            try {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                startActivityForResult(i, REQ_OPEN_DOC_TREE);
+            } catch (Exception e) {
+                showFsPicker(LauncherNative.nativeGetGameDir(), true, false, null, new PathCallback() {
+                    @Override public void onPicked(String p) {
+                        LauncherNative.nativeSetGameDir(p);
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LAST_DIR, p).apply();
+                        activeRenderUntilMs = System.currentTimeMillis() + 500L;
+                    }
+                });
+            }
+        } else if ("PICK_MOD_DIR".equals(cmd) || "PICK_PATCH_DIR".equals(cmd)) {
+            try {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                startActivityForResult(i, REQ_OPEN_DOC_TREE_MOD);
+            } catch (Exception e) {
+                showFsPicker(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
+                        true, false, null, new PathCallback() {
+                            @Override public void onPicked(String p) {
+                                LauncherNative.nativeBeginModSource(p);
+                                activeRenderUntilMs = System.currentTimeMillis() + 500L;
+                            }
+                        });
+            }
+        } else if ("PICK_MOD_UNIFIED".equals(cmd) || "PICK_MOD_ZIP".equals(cmd)) {
             showFsPicker(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
                     true, true,
                     new String[] { ".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2" },
@@ -653,6 +673,48 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
             if (conn != null) conn.disconnect();
         }
         return null;
+    }
+
+    private static String resolveTreeDocPath(String docId) {
+        if (docId == null) return null;
+        if (docId.startsWith("primary:")) {
+            return "/storage/emulated/0/" + docId.substring("primary:".length());
+        }
+        if ("primary".equals(docId)) {
+            return "/storage/emulated/0";
+        }
+        int colon = docId.indexOf(':');
+        if (colon > 0) {
+            String vol = docId.substring(0, colon);
+            String rel = docId.substring(colon + 1);
+            File cand = new File("/storage/" + vol + "/" + rel);
+            if (cand.exists()) return cand.getAbsolutePath();
+        }
+        return null;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if ((requestCode == REQ_OPEN_DOC_TREE || requestCode == REQ_OPEN_DOC_TREE_MOD)
+                && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri != null) {
+                String docId = DocumentsContract.getTreeDocumentId(uri);
+                String resolved = resolveTreeDocPath(docId);
+                if (resolved != null) {
+                    if (requestCode == REQ_OPEN_DOC_TREE) {
+                        LauncherNative.nativeSetGameDir(resolved);
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LAST_DIR, resolved).apply();
+                    } else {
+                        LauncherNative.nativeBeginModSource(resolved);
+                    }
+                    activeRenderUntilMs = System.currentTimeMillis() + 500L;
+                } else {
+                    Toast.makeText(this, "Unsupported storage volume (" + docId + "). Use internal storage.", Toast.LENGTH_LONG).show();
+                }
+            }
+        }
     }
 
     public static boolean httpDownloadWithHeaders(String urlStr, String authHdr, String acceptHdr, String dstPath, int[] outCode) {

@@ -109,6 +109,7 @@ add_executable(zulauncher-gui
     "${ZL_REPO_ROOT}/src/core/zl_zc_installer.c"
     "${ZL_REPO_ROOT}/src/core/zl_repo_auth.c"
     "${ZL_REPO_ROOT}/src/core/zl_updater.c"
+    "${ZL_REPO_ROOT}/src/core/zl_featured.c"
     "${ZL_REPO_ROOT}/src/core/zl_ui_state.c"
     "${ZL_COMPAT_ROOT}/common/zc_vfs.c"
     "${ZL_COMPAT_ROOT}/common/zc_curv.c"

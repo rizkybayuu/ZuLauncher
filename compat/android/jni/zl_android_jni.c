@@ -45,7 +45,8 @@ typedef enum {
     WORK_NONE = 0,
     WORK_SETUP_SEPARATE,
     WORK_INSTALL_ZC,
-    WORK_UPD_ZC
+    WORK_UPD_ZC,
+    WORK_INSTALL_FEATURED
 } ZlAndroidWorkKind;
 
 typedef struct {
@@ -54,10 +55,11 @@ typedef struct {
     ZlZcInstallOpts zc_opts;
     ZlRepoAuth auth_copy;
     ZlUpdateCheckResult upd_copy;
+    ZlFeaturedEntry feat_entry;
 } AndroidWorkerArgs;
 
 typedef struct {
-    int  kind; /* 1=verify auth, 2=check updates, 3=check zupather */
+    int  kind; /* 1=verify auth, 2=check updates, 3=check zupather, 4=refresh catalog */
     int  prov;
     char game_root[ZL_PATH_MAX];
     char token_input[512];
@@ -284,6 +286,15 @@ static void *async_task_main(void *arg) {
         s_ui.zupather.checking = false;
         s_dirty = true;
         pthread_mutex_unlock(&s_ui_mtx);
+    } else if (aa->kind == 4) {
+        ZlFeaturedCatalog cat;
+        zl_featured_fetch_online(aa->game_root, &s_android_http, &cat);
+        pthread_mutex_lock(&s_ui_mtx);
+        cat.checking = false;
+        s_ui.featured = cat;
+        zl_featured_refresh_installed(s_ui.game_root, &s_ui.catalog, &s_ui.featured);
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
     }
     free(aa);
     return NULL;
@@ -328,6 +339,8 @@ static void *worker_thread_main(void *arg) {
         hooks.http = &s_android_http;
         hooks.auth = &wa->auth_copy;
         ok = zl_apply_zucompleluxe_update(wa->game_root, &wa->upd_copy, &wa->auth_copy, &hooks, android_log_cb, NULL);
+    } else if (wa->kind == WORK_INSTALL_FEATURED) {
+        ok = zl_featured_install_entry(wa->game_root, &wa->feat_entry, &wa->auth_copy, &s_android_http, android_log_cb, NULL);
     }
 
     pthread_mutex_lock(&s_ui_mtx);
@@ -337,6 +350,8 @@ static void *worker_thread_main(void *arg) {
         zl_ui_push_log(&s_ui, ok ? "[DONE] Separated into extras/ cleanly!" : "[FAIL] Separation failed.");
     } else if (wa->kind == WORK_INSTALL_ZC || wa->kind == WORK_UPD_ZC) {
         zl_ui_push_log(&s_ui, ok ? "[DONE] ZuCompleluxe ready in extras/!" : "[FAIL] ZuCompleluxe operation failed.");
+    } else if (wa->kind == WORK_INSTALL_FEATURED) {
+        zl_ui_push_log(&s_ui, ok ? "[DONE] Partnered package installed into extras/." : "[FAIL] Partnered package install failed.");
     }
     s_worker_active = false;
     s_dirty = true;
@@ -355,6 +370,9 @@ static void start_worker_locked(ZlAndroidWorkKind kind, const char *title) {
     wa->zc_opts = s_ui.zc_opts;
     wa->auth_copy = s_ui.auth;
     wa->upd_copy = s_ui.updates;
+    if (s_ui.selected_featured_idx >= 0 && s_ui.selected_featured_idx < s_ui.featured.count) {
+        wa->feat_entry = s_ui.featured.items[s_ui.selected_featured_idx];
+    }
 
     s_ui.busy = true;
     snprintf(s_ui.busy_title, sizeof(s_ui.busy_title), "%s", title);
@@ -426,6 +444,12 @@ static void dispatch_pending_action_locked(void) {
             break;
         case ZL_ACTION_CHECK_ZUPATHER:
             spawn_android_async_locked(3, 0);
+            break;
+        case ZL_ACTION_REFRESH_CATALOG:
+            spawn_android_async_locked(4, 0);
+            break;
+        case ZL_ACTION_INSTALL_FEATURED:
+            start_worker_locked(WORK_INSTALL_FEATURED, "Installing partnered package...");
             break;
         case ZL_ACTION_LAUNCH_GAME: {
             char mod_dir[ZL_PATH_MAX] = {0};

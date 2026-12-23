@@ -46,7 +46,8 @@ typedef enum {
     WORK_UPD_LAUNCHER,
     WORK_UPD_ZC,
     WORK_UPD_ALL,
-    WORK_DL_ZUPATHER
+    WORK_DL_ZUPATHER,
+    WORK_INSTALL_FEATURED
 } ZlLinuxWorkKind;
 
 static ZlUiState       g_ui;
@@ -667,10 +668,11 @@ typedef struct {
     ZlRepoAuth auth_copy;
     ZlUpdateCheckResult upd_copy;
     ZlZuPatherInfo zp_copy;
+    ZlFeaturedEntry feat_entry;
 } WorkerArgs;
 
 typedef struct {
-    int  kind; /* 1=verify auth, 2=check updates, 3=check zupather */
+    int  kind; /* 1=verify auth, 2=check updates, 3=check zupather, 4=refresh catalog */
     int  prov;
     char game_root[ZL_PATH_MAX];
     char token_input[512];
@@ -713,6 +715,16 @@ static void *async_task_main(void *arg) {
         pthread_mutex_lock(&g_ui_mtx);
         g_ui.zupather = zp;
         g_ui.zupather.checking = false;
+        g_dirty = 1;
+        pthread_mutex_unlock(&g_ui_mtx);
+    } else if (aa->kind == 4) {
+        ZlFeaturedCatalog cat;
+        zl_featured_fetch_online(aa->game_root, &s_linux_http, &cat);
+        pthread_mutex_lock(&g_ui_mtx);
+        cat.checking = false;
+        g_ui.featured = cat;
+        zl_featured_refresh_installed(g_ui.game_root, &g_ui.catalog, &g_ui.featured);
+        g_modal_dirty = 1;
         g_dirty = 1;
         pthread_mutex_unlock(&g_ui_mtx);
     }
@@ -841,6 +853,8 @@ static void *worker_thread_main(void *arg) {
         ok = zc_ok && zl_ok;
     } else if (wa->kind == WORK_DL_ZUPATHER) {
         ok = zl_download_zupather(wa->game_root, &wa->zp_copy, &wa->auth_copy, &s_linux_http, linux_log_cb, NULL);
+    } else if (wa->kind == WORK_INSTALL_FEATURED) {
+        ok = zl_featured_install_entry(wa->game_root, &wa->feat_entry, &wa->auth_copy, &s_linux_http, linux_log_cb, NULL);
     }
 
     pthread_mutex_lock(&g_ui_mtx);
@@ -860,6 +874,8 @@ static void *worker_thread_main(void *arg) {
     } else if (wa->kind == WORK_DL_ZUPATHER) {
         if (ok) g_ui.zupather = wa->zp_copy;
         zl_ui_push_log(&g_ui, ok ? "[DONE] ZuPather installed into extras/tools/ZuPather/." : "[FAIL] ZuPather download failed.");
+    } else if (wa->kind == WORK_INSTALL_FEATURED) {
+        zl_ui_push_log(&g_ui, ok ? "[DONE] Partnered package installed into extras/." : "[FAIL] Partnered package install failed.");
     }
     g_worker_active = 0;
     g_main_dirty = 1;
@@ -885,6 +901,9 @@ static void start_worker(ZlLinuxWorkKind kind, const char *title) {
     wa->auth_copy = g_ui.auth;
     wa->upd_copy = g_ui.updates;
     wa->zp_copy = g_ui.zupather;
+    if (g_ui.selected_featured_idx >= 0 && g_ui.selected_featured_idx < g_ui.featured.count) {
+        wa->feat_entry = g_ui.featured.items[g_ui.selected_featured_idx];
+    }
 
     g_ui.busy = true;
     snprintf(g_ui.busy_title, sizeof(g_ui.busy_title), "%s", title);
@@ -960,6 +979,12 @@ static bool handle_pending_action_unlocked(void) {
             break;
         case ZL_ACTION_DOWNLOAD_ZUPATHER:
             start_worker(WORK_DL_ZUPATHER, "Downloading ZuPather...");
+            break;
+        case ZL_ACTION_REFRESH_CATALOG:
+            spawn_linux_async(4, 0);
+            break;
+        case ZL_ACTION_INSTALL_FEATURED:
+            start_worker(WORK_INSTALL_FEATURED, "Installing partnered package...");
             break;
         case ZL_ACTION_LAUNCH_ZUPATHER:
             if (g_ui.zupather.installed_bin_path[0]) {

@@ -26,6 +26,7 @@ add_executable(ZuLauncher WIN32
     src/core/zl_zc_installer.c
     src/core/zl_repo_auth.c
     src/core/zl_updater.c
+    src/core/zl_featured.c
     src/core/zl_ui_state.c
     src/win32/zl_win_http.c
     src/win32/zl_win_inproc_patch.c
@@ -64,7 +65,7 @@ target_compile_definitions(ZuLauncher PRIVATE
 )
 
 target_compile_options(ZuLauncher PRIVATE
-    -m32 -O3 -g0 -fno-asynchronous-unwind-tables -fno-unwind-tables
+    -m32 -O2 -g0 -fno-asynchronous-unwind-tables -fno-unwind-tables
     -march=i686 -mno-sse -mno-sse2 -mstackrealign
     -Wall -Wextra
     -Wno-unused-parameter

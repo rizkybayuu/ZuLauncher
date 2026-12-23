@@ -68,6 +68,7 @@ typedef struct {
     HANDLE    worker_thread;
     char      self_path[MAX_PATH];
     bool      should_exit_after_worker;
+    ZlFeaturedEntry pending_feat_entry;
 } ZlWinApp;
 
 static ZlWinApp g_app;
@@ -498,13 +499,15 @@ typedef enum {
     WORK_UPD_LAUNCHER,
     WORK_UPD_ZC,
     WORK_UPD_ALL,
-    WORK_DL_ZUPATHER
+    WORK_DL_ZUPATHER,
+    WORK_INSTALL_FEATURED
 } ZlWorkKind;
 
 typedef enum {
     ASYNC_VERIFY_AUTH = 1,
     ASYNC_CHECK_UPDATES = 2,
-    ASYNC_CHECK_ZUPATHER = 3
+    ASYNC_CHECK_ZUPATHER = 3,
+    ASYNC_REFRESH_CATALOG = 4
 } ZlAsyncKind;
 
 typedef struct {
@@ -516,6 +519,7 @@ typedef struct {
     ZlRepoAuth          auth_copy;
     ZlUpdateCheckResult upd_copy;
     ZlZuPatherInfo      zp_copy;
+    ZlFeaturedCatalog   feat_copy;
 } ZlWinAsyncResult;
 
 static DWORD WINAPI async_task_proc(LPVOID param) {
@@ -532,6 +536,8 @@ static DWORD WINAPI async_task_proc(LPVOID param) {
     } else if (res->kind == ASYNC_CHECK_ZUPATHER) {
         zl_check_zupather(g_app.ui.game_root, &res->auth_copy, http, &res->zp_copy);
         res->ok = true;
+    } else if (res->kind == ASYNC_REFRESH_CATALOG) {
+        res->ok = zl_featured_fetch_online(g_app.ui.game_root, http, &res->feat_copy);
     }
     if (g_app.hwnd) {
         PostMessageA(g_app.hwnd, WM_ZL_ASYNC_DONE, 0, (LPARAM)res);
@@ -617,6 +623,9 @@ static DWORD WINAPI worker_proc(LPVOID param) {
     } else if (kind == WORK_DL_ZUPATHER) {
         ok = zl_download_zupather(g_app.ui.game_root, &g_app.ui.zupather, &g_app.ui.auth,
                                   zl_win_http_transport(), win_log_forward, NULL);
+    } else if (kind == WORK_INSTALL_FEATURED) {
+        ok = zl_featured_install_entry(g_app.ui.game_root, &g_app.pending_feat_entry, &g_app.ui.auth,
+                                       zl_win_http_transport(), win_log_forward, NULL);
     }
 
     if (g_app.hwnd) {
@@ -893,6 +902,16 @@ static void process_pending_ui_action(HWND hwnd) {
         case ZL_ACTION_DOWNLOAD_ZUPATHER:
             start_worker(WORK_DL_ZUPATHER, "Downloading ZuPather...");
             break;
+        case ZL_ACTION_REFRESH_CATALOG:
+            start_async_task(ASYNC_REFRESH_CATALOG, 0);
+            break;
+        case ZL_ACTION_INSTALL_FEATURED:
+            if (g_app.ui.selected_featured_idx >= 0 &&
+                g_app.ui.selected_featured_idx < g_app.ui.featured.count) {
+                g_app.pending_feat_entry = g_app.ui.featured.items[g_app.ui.selected_featured_idx];
+                start_worker(WORK_INSTALL_FEATURED, "Installing partnered package...");
+            }
+            break;
         case ZL_ACTION_LAUNCH_ZUPATHER:
             if (g_app.ui.zupather.installed_bin_path[0]) {
                 char zp_dir[ZL_PATH_MAX];
@@ -1088,6 +1107,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 } else if (res->kind == ASYNC_CHECK_ZUPATHER) {
                     g_app.ui.zupather = res->zp_copy;
                     g_app.ui.zupather.checking = false;
+                } else if (res->kind == ASYNC_REFRESH_CATALOG) {
+                    res->feat_copy.checking = false;
+                    g_app.ui.featured = res->feat_copy;
+                    zl_featured_refresh_installed(g_app.ui.game_root, &g_app.ui.catalog, &g_app.ui.featured);
                 }
                 free(res);
                 g_app.dirty = true;
@@ -1121,6 +1144,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 zl_ui_push_log(&g_app.ui, ok ? "[DONE] ZuCompleluxe updated!" : "[FAIL] ZuCompleluxe update failed.");
             } else if (kind == WORK_DL_ZUPATHER) {
                 zl_ui_push_log(&g_app.ui, ok ? "[DONE] ZuPather ready in extras/tools/ZuPather/." : "[FAIL] ZuPather download failed.");
+            } else if (kind == WORK_INSTALL_FEATURED) {
+                zl_ui_push_log(&g_app.ui, ok ? "[DONE] Partnered package installed into extras/." : "[FAIL] Partnered package install failed.");
             }
             g_app.dirty = true;
             sync_modal_window_win32(hwnd);

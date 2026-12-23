@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "id": "zucompleluxe",
+      "title": "ZuCompleluxe / Zuma Compleluxe",
+      "description": "16:9 HD widescreen, 12-color engine, custom curves & 100+ levels (Online Latest or Local File).",
+      "tier": "official",
+      "kind": "zucompleluxe",
+      "slot_name": "ZuCompleluxe",
+      "homepage_url": "https://rizkybayuu.github.io/projects/ZuCompleluxe",
+      "enabled": true
+    }
+  ]
+}

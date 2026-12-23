@@ -143,6 +143,7 @@ build_launcher_so_for_abi() {
         "$REPO_ROOT/src/core/zl_zc_installer.c"
         "$REPO_ROOT/src/core/zl_repo_auth.c"
         "$REPO_ROOT/src/core/zl_updater.c"
+        "$REPO_ROOT/src/core/zl_featured.c"
         "$REPO_ROOT/src/core/zl_ui_state.c"
         "$COMPAT_DIR/common/zc_vfs.c"
         "$COMPAT_DIR/common/zc_curv.c"

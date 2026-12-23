@@ -2,6 +2,7 @@
 #define ZL_UI_STATE_H
 
 #include "zl_extras.h"
+#include "zl_featured.h"
 #include "zl_fs.h"
 #include "zl_mod_installer.h"
 #include "zl_repo_auth.h"
@@ -57,6 +58,8 @@ typedef enum {
     ZL_ACTION_CHECK_ZUPATHER,
     ZL_ACTION_DOWNLOAD_ZUPATHER,
     ZL_ACTION_LAUNCH_ZUPATHER,
+    ZL_ACTION_REFRESH_CATALOG,
+    ZL_ACTION_INSTALL_FEATURED,
     ZL_ACTION_COPY_LOG,
     ZL_ACTION_OPEN_URL,
     ZL_ACTION_EXIT
@@ -126,10 +129,12 @@ typedef struct {
     char                logs[ZL_MAX_LOG_LINES][256];
     int                 log_count;
 
-    /* Auth, Dual Updates & ZuPather */
+    /* Auth, Dual Updates, Featured Catalog & ZuPather */
     ZlRepoAuth          auth;
     ZlUpdateCheckResult updates;
     ZlZuPatherInfo      zupather;
+    ZlFeaturedCatalog   featured;
+    int                 selected_featured_idx;
     char                repo_token_input[512];
     char                repo_status[2][160];
     char                repo_detail[2][256];

@@ -1834,6 +1834,13 @@ static void render_combobox(
     }
 }
 
+static bool pt_in_clay_elem(Clay_ElementId id, float px, float py) {
+    Clay_ElementData ed = Clay_GetElementData(id);
+    if (!ed.found) return false;
+    Clay_BoundingBox bb = ed.boundingBox;
+    return px >= bb.x && px <= bb.x + bb.width && py >= bb.y && py <= bb.y + bb.height;
+}
+
 static void build_menu_dropdown_item_ex(
     const char *id_name,
     uint32_t idx,
@@ -2653,7 +2660,7 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
             } else {
                 snprintf(s_zc_hdr, sizeof(s_zc_hdr), "ZuCompleluxe: Not installed in extras/");
                 snprintf(s_zc_sub, sizeof(s_zc_sub), "%s",
-                         rz->has_release ? rz->asset_name : (rz->err[0] ? rz->err : "Use Install ZuCompleluxe in Configuration."));
+                         rz->has_release ? rz->asset_name : (rz->err[0] ? rz->err : "Use Install Mod / Patch... in Configuration."));
             }
         }
 
@@ -2945,11 +2952,11 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                 .fontId = 1, .fontSize = 11, .textColor = c_col(pal->text_accent_blue)
             }));
             CLAY(CLAY_ID("ZLKeysSep"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } }, .backgroundColor = c_col(pal->card_border) }) {}
-            static const char *const k0_l[5] = { "Select Game Folder...", "Separate / Clean Root", "Install ZuCompleluxe...", "Install Mod / Patch...", "Launch Zuma" };
-            static const char *const k0_r[5] = { "Ctrl+O", "Ctrl+S", "Ctrl+I", "Ctrl+M", "Ctrl+L" };
+            static const char *const k0_l[4] = { "Select Game Folder...", "Separate / Clean Root", "Install Mod / Patch...", "Launch Zuma" };
+            static const char *const k0_r[4] = { "Ctrl+O", "Ctrl+S", "Ctrl+M", "Ctrl+L" };
             static const char *const k1_l[4] = { "Toggle Dark / Light Theme", "Rescan Game & Extras", "Settings & Preferences...", "Close Modal / Menu" };
             static const char *const k1_r[4] = { "Ctrl+T", "F5", "Ctrl+,", "Esc" };
-            int cnt = (st->shortcuts_page == 0) ? 5 : 4;
+            int cnt = 4;
             for (int ki = 0; ki < cnt; ++ki) {
                 CLAY(CLAY_IDI("KeyRow", (uint32_t)ki), {
                     .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(22) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
@@ -4047,6 +4054,34 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
 
         /* 6. Top Menu Dropdown Popups + Cascading Submenus (1:1 ZuCompleluxe Parity) */
         if (st->open_menu > 0 && st->modal == ZL_MODAL_NONE) {
+#ifndef __ANDROID__
+            if (!pointer_down && pointer_x >= 0.0f && pointer_y >= 0.0f) {
+                int prev_m = st->open_menu;
+                if (pt_in_clay_elem(CLAY_ID("ZCMenuBtnFile"), pointer_x, pointer_y))          st->open_menu = 1;
+                else if (pt_in_clay_elem(CLAY_ID("ZCMenuBtnView"), pointer_x, pointer_y))     st->open_menu = 2;
+                else if (pt_in_clay_elem(CLAY_ID("ZCMenuBtnSettings"), pointer_x, pointer_y)) st->open_menu = 3;
+                else if (pt_in_clay_elem(CLAY_ID("ZCMenuBtnHelp"), pointer_x, pointer_y))     st->open_menu = 4;
+                if (st->open_menu != prev_m) {
+                    st->show_view_theme_sub = false;
+                    st->show_help_autoupd_sub = false;
+                }
+                if (st->open_menu == 2) {
+                    if (pt_in_clay_elem(CLAY_IDI("ZCMViewTheme", 0), pointer_x, pointer_y) ||
+                        (st->show_view_theme_sub && pt_in_clay_elem(CLAY_ID("ZCSubMenuPopup"), pointer_x, pointer_y))) {
+                        st->show_view_theme_sub = true;
+                    } else if (pt_in_clay_elem(CLAY_ID("ZCMenuPopup"), pointer_x, pointer_y)) {
+                        st->show_view_theme_sub = false;
+                    }
+                } else if (st->open_menu == 4) {
+                    if (pt_in_clay_elem(CLAY_IDI("ZCMHelpAutoUpd", 0), pointer_x, pointer_y) ||
+                        (st->show_help_autoupd_sub && pt_in_clay_elem(CLAY_ID("ZCSubMenuPopup"), pointer_x, pointer_y))) {
+                        st->show_help_autoupd_sub = true;
+                    } else if (pt_in_clay_elem(CLAY_ID("ZCMenuPopup"), pointer_x, pointer_y)) {
+                        st->show_help_autoupd_sub = false;
+                    }
+                }
+            }
+#endif
             CLAY(CLAY_ID("ZLDropBackdrop"), {
                 .floating = { .attachTo = CLAY_ATTACH_TO_ROOT, .offset = { 0, ZL_UI_MENU_BAR_H }, .zIndex = 35 },
                 .layout = { .sizing = { CLAY_SIZING_FIXED(win_w), CLAY_SIZING_FIXED(win_h - ZL_UI_MENU_BAR_H) } }
@@ -4138,7 +4173,6 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                             build_menu_dropdown_item_ex("ZCMHelpAutoOn", 0, "Update Automatically", NULL, true, st->cfg.auto_update_mode == 2, false, false, pal, dark, on_click_auto_upd_2, st);
                         }
                     }
-                    build_menu_dropdown_item_ex("MHZP", 0, "Download ZuPather...", NULL, !st->busy, false, false, false, pal, dark, on_click_open_zupather, st);
                     build_menu_dropdown_sep("MHSep2", pal);
                     build_menu_dropdown_item_ex("MHCoffee", 0, "Buy Me a Coffee...", NULL, true, false, false, false, pal, dark, on_click_open_coffee, st);
                     build_menu_dropdown_sep("MHSep3", pal);

@@ -43,6 +43,10 @@
 #define ZL_CATALOG_LOCAL_REL      "extras/catalog.json"
 #define ZL_CATALOG_URL_GH         "https://rizkybayuu.github.io/projects/ZuLauncher/catalog.json"
 #define ZL_ZULUXER_REPO           "rizkybayuu/ZuLuxer"
+#define ZL_GH_ZULUXER_LATEST      "https://api.github.com/repos/rizkybayuu/ZuLuxer/releases/latest"
+#define ZL_GH_ZULUXER_WEB         "https://github.com/rizkybayuu/ZuLuxer/releases/latest"
+#define ZL_GL_ZULUXER_LIST        "https://gitlab.com/api/v4/projects/rizkybayuu%2FZuLuxer/releases?per_page=1"
+#define ZL_GL_ZULUXER_WEB         "https://gitlab.com/rizkybayuu/ZuLuxer/-/releases"
 #define ZL_GITHUB_DEV_URL         "https://github.com/rizkybayuu"
 #define ZL_GITLAB_DEV_URL         "https://gitlab.com/rizkybayuu"
 

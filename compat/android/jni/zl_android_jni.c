@@ -273,8 +273,16 @@ static void *async_task_main(void *arg) {
         pthread_mutex_lock(&s_ui_mtx);
         s_ui.updates = res;
         s_ui.updates.checking = false;
-        if (s_ui.updates.launcher.update_available || s_ui.updates.compleluxe.update_available) {
-            zl_ui_push_log(&s_ui, "[UPDATE] Update available! Open Help -> Check for Updates...");
+        s_ui.zupather = res.zupather;
+        s_ui.zupather.checking = false;
+        if (s_ui.updates.launcher.update_available) {
+            char umsg[256];
+            snprintf(umsg, sizeof(umsg), "[UPDATE] ZuLauncher %s is available! Open Help -> Check for Updates...",
+                     s_ui.updates.launcher.tag);
+            zl_ui_push_log(&s_ui, umsg);
+        } else if ((s_ui.updates.installed_zc_valid && s_ui.updates.compleluxe.update_available) ||
+                   (s_ui.updates.zupather.installed_locally && s_ui.updates.zupather.release.update_available)) {
+            zl_ui_push_log(&s_ui, "[UPDATE] Ecosystem package/tool update available! Open Help -> Check for Updates...");
         }
         s_dirty = true;
         pthread_mutex_unlock(&s_ui_mtx);

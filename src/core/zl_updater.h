@@ -20,7 +20,8 @@ typedef enum {
 typedef enum {
     ZL_APP_ZULAUNCHER = 0,
     ZL_APP_ZUCOMPLELUXE,
-    ZL_APP_ZUPATHER
+    ZL_APP_ZUPATHER,
+    ZL_APP_ZULUXER
 } ZlTargetApp;
 
 typedef struct {
@@ -43,25 +44,30 @@ typedef struct {
 typedef struct {
     bool          checked;
     bool          checking;
-    char          installed_zc_tag[64];
-    bool          installed_zc_valid;
-    bool          installed_zc_is_lite;
-    bool          installed_zc_full_game;
-    int           installed_zc_w;
-    int           installed_zc_h;
-    bool          installed_zc_official_spheres;
-    ZlReleaseInfo launcher;
-    ZlReleaseInfo compleluxe;
-} ZlUpdateCheckResult;
-
-typedef struct {
-    bool          checked;
-    bool          checking;
     bool          installed_locally;
     char          installed_bin_path[ZL_PATH_MAX];
     char          installed_tag[64];
     ZlReleaseInfo release;
 } ZlZuPatherInfo;
+
+typedef struct {
+    bool           checked;
+    bool           checking;
+    char           installed_zc_tag[64];
+    bool           installed_zc_valid;
+    bool           installed_zc_is_lite;
+    bool           installed_zc_full_game;
+    int            installed_zc_w;
+    int            installed_zc_h;
+    bool           installed_zc_official_spheres;
+    ZlReleaseInfo  launcher;
+    ZlReleaseInfo  compleluxe;
+    ZlZuPatherInfo zupather;
+    ZlReleaseInfo  zuluxer;
+    bool           installed_zuluxer_valid;
+    char           installed_zuluxer_tag[64];
+    bool           zuluxer_coming_soon;
+} ZlUpdateCheckResult;
 
 /* Compare semver strings like v0.1, 0.8.1, v0.8.0.4, v0.6.1.2. Returns -1, 0, +1. */
 int zl_compare_semver(const char *a, const char *b);

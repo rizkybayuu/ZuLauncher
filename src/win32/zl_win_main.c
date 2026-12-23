@@ -1171,8 +1171,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 } else if (res->kind == ASYNC_CHECK_UPDATES) {
                     g_app.ui.updates = res->upd_copy;
                     g_app.ui.updates.checking = false;
-                    if (g_app.ui.updates.launcher.update_available || g_app.ui.updates.compleluxe.update_available) {
-                        zl_ui_push_log(&g_app.ui, "[UPDATE] Update available! Open Help -> Check for Updates...");
+                    g_app.ui.zupather = res->upd_copy.zupather;
+                    g_app.ui.zupather.checking = false;
+                    if (g_app.ui.updates.launcher.update_available) {
+                        char umsg[256];
+                        snprintf(umsg, sizeof(umsg), "[UPDATE] ZuLauncher %s is available! Open Help -> Check for Updates...",
+                                 g_app.ui.updates.launcher.tag);
+                        zl_ui_push_log(&g_app.ui, umsg);
+                    } else if ((g_app.ui.updates.installed_zc_valid && g_app.ui.updates.compleluxe.update_available) ||
+                               (g_app.ui.updates.zupather.installed_locally && g_app.ui.updates.zupather.release.update_available)) {
+                        zl_ui_push_log(&g_app.ui, "[UPDATE] Ecosystem package/tool update available! Open Help -> Check for Updates...");
                     }
                 } else if (res->kind == ASYNC_CHECK_ZUPATHER) {
                     g_app.ui.zupather = res->zp_copy;

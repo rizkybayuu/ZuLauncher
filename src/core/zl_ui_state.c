@@ -1824,20 +1824,54 @@ static void on_click_upd_zc(Clay_ElementId id, Clay_PointerData pd, void *ud) {
         st->pending_action = ZL_ACTION_APPLY_ZC_UPDATE;
     }
 }
-static void on_click_upd_all(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id; ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
-        st->modal = ZL_MODAL_NONE;
-        snprintf(st->busy_title, sizeof(st->busy_title), "Updating ZuCompleluxe & ZuLauncher...");
-        zl_ui_push_log(st, "[START] Updating ZuCompleluxe & ZuLauncher...");
-        st->pending_action = ZL_ACTION_APPLY_ALL_UPDATES;
-    }
-}
 static void on_click_upd_releases(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id; ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
         snprintf(st->pending_url, sizeof(st->pending_url), "%s",
-                 st->updates.compleluxe.html_url[0] ? st->updates.compleluxe.html_url : ZL_GH_LITE_LATEST_WEB);
+                 st->updates.launcher.html_url[0] ? st->updates.launcher.html_url : ZL_GH_LAUNCHER_WEB);
+        st->pending_action = ZL_ACTION_OPEN_URL;
+    }
+}
+static void on_click_upd_install_zc(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
+        st->open_zc_combo = 0;
+        st->zc_opts.from_local_file = false;
+        sync_local_pkg_autodetect(st);
+        st->modal = ZL_MODAL_ZC_INSTALL;
+    }
+}
+#ifndef __ANDROID__
+static void on_click_upd_zp(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
+        if (st->updates.zupather.release.browser_url[0]) {
+            st->zupather = st->updates.zupather;
+        }
+        st->modal = ZL_MODAL_NONE;
+        snprintf(st->busy_title, sizeof(st->busy_title), "Downloading ZuPather...");
+        zl_ui_push_log(st, "[START] Downloading ZuPather...");
+        st->pending_action = ZL_ACTION_DOWNLOAD_ZUPATHER;
+    }
+}
+#else
+static void on_click_upd_zp_releases(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
+        const char *url = st->updates.zupather.release.html_url[0]
+            ? st->updates.zupather.release.html_url
+            : (st->zupather.release.html_url[0] ? st->zupather.release.html_url : ZL_GH_ZUPATHER_WEB);
+        snprintf(st->pending_url, sizeof(st->pending_url), "%s", url);
+        st->pending_action = ZL_ACTION_OPEN_URL;
+    }
+}
+#endif
+static void on_click_upd_zuluxer_open(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME &&
+        !st->updates.zuluxer_coming_soon && st->updates.zuluxer.has_release) {
+        snprintf(st->pending_url, sizeof(st->pending_url), "%s",
+                 st->updates.zuluxer.html_url[0] ? st->updates.zuluxer.html_url : ZL_GH_ZULUXER_WEB);
         st->pending_action = ZL_ACTION_OPEN_URL;
     }
 }
@@ -2637,7 +2671,7 @@ bool zl_ui_get_modal_spec(const ZlUiState *st, int *out_kind, char *out_title, s
             break;
         case ZL_MODAL_UPDATES:
             ttl = "Software Updates";
-            w = 540; h = 260;
+            w = 568; h = 396;
             break;
         case ZL_MODAL_ZUPATHER:
             ttl = "ZuPather - Path Editor & Asset Composer";
@@ -3304,98 +3338,403 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                          96.0f, 30.0f, false, 12, pal, dark, on_click_repo_close, st);
         }
     } else if (st->modal == ZL_MODAL_UPDATES) {
-        static char s_zl_hdr[160], s_zl_sub[320];
-        static char s_zc_hdr[160], s_zc_sub[320];
+        static char s_zl_hdr[160], s_zl_sub[320], s_zl_pill[48];
+        static char s_zc_title[96], s_zc_sub[256], s_zc_pill[40];
+        static char s_zp_title[96], s_zp_sub[256], s_zp_pill[40];
+        static char s_zx_title[96], s_zx_sub[256], s_zx_pill[40];
         const ZlReleaseInfo *rl = &st->updates.launcher;
         const ZlReleaseInfo *rz = &st->updates.compleluxe;
+        const ZlZuPatherInfo *zp = &st->updates.zupather;
+        const ZlReleaseInfo *rx = &st->updates.zuluxer;
+
+        uint32_t pill_green_bg = dark ? 0x1E3A28FFu : 0xDCFCE7FFu;
+        uint32_t pill_green_fg = dark ? 0x7EE787FFu : 0x166534FFu;
+        uint32_t pill_blue_bg  = dark ? 0x1B314EFFu : 0xDBEAFEFFu;
+        uint32_t pill_blue_fg  = dark ? 0x79C0FFFFu : 0x1D4ED8FFu;
+        uint32_t pill_amber_bg = dark ? 0x3D2E14FFu : 0xFEF3C7FFu;
+        uint32_t pill_amber_fg = dark ? 0xF2CC60FFu : 0x92400EFFu;
+        uint32_t pill_dim_bg   = dark ? 0x262B36FFu : 0xE2E8F0FFu;
+        uint32_t pill_dim_fg   = dark ? 0x9AA2B2FFu : 0x475569FFu;
+        uint32_t div_col       = dark ? 0x2B313EFFu : 0xE2E7F0FFu;
+
+        uint32_t zl_pill_bg = pill_dim_bg, zl_pill_fg = pill_dim_fg;
+        uint32_t zc_pill_bg = pill_dim_bg, zc_pill_fg = pill_dim_fg;
+        uint32_t zp_pill_bg = pill_dim_bg, zp_pill_fg = pill_dim_fg;
+        uint32_t zx_pill_bg = pill_amber_bg, zx_pill_fg = pill_amber_fg;
+
+        snprintf(s_zc_title, sizeof(s_zc_title), "%s",
+                 st->updates.installed_zc_valid
+                     ? (st->updates.installed_zc_is_lite ? "ZuCompleluxe Lite" : "ZuCompleluxe (Full)")
+                     : "ZuCompleluxe");
+        snprintf(s_zp_title, sizeof(s_zp_title), "ZuPather");
+        snprintf(s_zx_title, sizeof(s_zx_title), "ZuLuxer");
 
         if (st->updates.checking) {
-            snprintf(s_zl_hdr, sizeof(s_zl_hdr), "ZuLauncher (" ZL_VERSION_STR ") - Checking...");
+            snprintf(s_zl_hdr, sizeof(s_zl_hdr), "ZuLauncher (" ZL_VERSION_STR ")");
+            snprintf(s_zl_pill, sizeof(s_zl_pill), "Checking...");
+            zl_pill_bg = pill_blue_bg; zl_pill_fg = pill_blue_fg;
             snprintf(s_zl_sub, sizeof(s_zl_sub), "Querying GitHub & GitLab Releases...");
-            snprintf(s_zc_hdr, sizeof(s_zc_hdr), "ZuCompleluxe - Checking...");
-            snprintf(s_zc_sub, sizeof(s_zc_sub), "Checking Full / Lite installed edition...");
+
+            snprintf(s_zc_pill, sizeof(s_zc_pill), "Checking");
+            snprintf(s_zc_sub, sizeof(s_zc_sub), "Checking Full / Lite edition...");
+
+            snprintf(s_zp_pill, sizeof(s_zp_pill), "Checking");
+            snprintf(s_zp_sub, sizeof(s_zp_sub), "Checking latest path editor release...");
+
+            snprintf(s_zx_pill, sizeof(s_zx_pill), "Checking");
+            zx_pill_bg = pill_dim_bg; zx_pill_fg = pill_dim_fg;
+            snprintf(s_zx_sub, sizeof(s_zx_sub), "Zuma Luxor Enhanced - checking upstream...");
         } else {
+            /* Primary: ZuLauncher */
+            snprintf(s_zl_hdr, sizeof(s_zl_hdr), "ZuLauncher (" ZL_VERSION_STR ")");
             if (rl->update_available) {
-                snprintf(s_zl_hdr, sizeof(s_zl_hdr), "ZuLauncher: Update Available (%s -> %s)", ZL_VERSION_STR, rl->tag);
-                snprintf(s_zl_sub, sizeof(s_zl_sub), "%s", rl->asset_name[0] ? rl->asset_name : "Ready to self-update.");
+                snprintf(s_zl_pill, sizeof(s_zl_pill), "Update Available");
+                zl_pill_bg = pill_green_bg; zl_pill_fg = pill_green_fg;
+                snprintf(s_zl_sub, sizeof(s_zl_sub), "New version %.32s ready (%s).",
+                         rl->tag, rl->asset_name[0] ? rl->asset_name : "ready to self-update");
             } else if (rl->has_release) {
-                snprintf(s_zl_hdr, sizeof(s_zl_hdr), "ZuLauncher: Up to date (%s)", ZL_VERSION_STR);
-                snprintf(s_zl_sub, sizeof(s_zl_sub), "Latest upstream: %s", rl->tag);
+                snprintf(s_zl_pill, sizeof(s_zl_pill), "Up to date");
+                zl_pill_bg = pill_green_bg; zl_pill_fg = pill_green_fg;
+                snprintf(s_zl_sub, sizeof(s_zl_sub), "You are running the latest release (%.32s).", rl->tag);
             } else {
-                snprintf(s_zl_hdr, sizeof(s_zl_hdr), "ZuLauncher (" ZL_VERSION_STR ")");
-                snprintf(s_zl_sub, sizeof(s_zl_sub), "%s", rl->err[0] ? rl->err : "Click Check Again to query servers.");
+                snprintf(s_zl_pill, sizeof(s_zl_pill), "Local Build");
+                zl_pill_bg = pill_dim_bg; zl_pill_fg = pill_dim_fg;
+                snprintf(s_zl_sub, sizeof(s_zl_sub), "%s",
+                         rl->err[0] ? rl->err : "No upstream release published yet (local " ZL_VERSION_STR " build).");
             }
 
+            /* Secondary 1: ZuCompleluxe */
             if (st->updates.installed_zc_valid) {
-                const char *ed_lbl = st->updates.installed_zc_is_lite ? "ZuCompleluxe Lite" : "ZuCompleluxe (Full)";
+                const char *itag = st->updates.installed_zc_tag[0] ? st->updates.installed_zc_tag : "installed";
                 if (rz->update_available) {
-                    snprintf(s_zc_hdr, sizeof(s_zc_hdr), "%s: Update Available (%.24s -> %.24s)",
-                             ed_lbl, st->updates.installed_zc_tag[0] ? st->updates.installed_zc_tag : "installed", rz->tag);
-                    snprintf(s_zc_sub, sizeof(s_zc_sub), "%s", rz->asset_name[0] ? rz->asset_name : "Ready to update in extras/.");
+                    snprintf(s_zc_pill, sizeof(s_zc_pill), "Update");
+                    zc_pill_bg = pill_green_bg; zc_pill_fg = pill_green_fg;
+                    snprintf(s_zc_sub, sizeof(s_zc_sub), "%.24s -> %.24s available (%s).",
+                             itag, rz->tag, rz->asset_name[0] ? rz->asset_name : "extras/ update");
                 } else if (rz->has_release) {
-                    snprintf(s_zc_hdr, sizeof(s_zc_hdr), "%s: Up to date (%.24s)",
-                             ed_lbl, st->updates.installed_zc_tag[0] ? st->updates.installed_zc_tag : rz->tag);
-                    snprintf(s_zc_sub, sizeof(s_zc_sub), "Extras slot is synchronized with %s.", rz->tag);
+                    snprintf(s_zc_pill, sizeof(s_zc_pill), "Up to date");
+                    zc_pill_bg = pill_green_bg; zc_pill_fg = pill_green_fg;
+                    snprintf(s_zc_sub, sizeof(s_zc_sub), "Installed %.24s | synchronized with %.24s.", itag, rz->tag);
                 } else {
-                    snprintf(s_zc_hdr, sizeof(s_zc_hdr), "%s (%.24s)",
-                             ed_lbl, st->updates.installed_zc_tag[0] ? st->updates.installed_zc_tag : "installed");
-                    snprintf(s_zc_sub, sizeof(s_zc_sub), "%s", rz->err[0] ? rz->err : "Unable to check upstream.");
+                    snprintf(s_zc_pill, sizeof(s_zc_pill), "Installed");
+                    zc_pill_bg = pill_dim_bg; zc_pill_fg = pill_dim_fg;
+                    snprintf(s_zc_sub, sizeof(s_zc_sub), "Installed %.24s | %s",
+                             itag, rz->err[0] ? rz->err : "unable to check upstream.");
                 }
             } else {
-                snprintf(s_zc_hdr, sizeof(s_zc_hdr), "ZuCompleluxe: Not installed in extras/");
-                snprintf(s_zc_sub, sizeof(s_zc_sub), "%s",
-                         rz->has_release ? rz->asset_name : (rz->err[0] ? rz->err : "Use Install Mod / Patch... in Configuration."));
+                snprintf(s_zc_pill, sizeof(s_zc_pill), "Not installed");
+                zc_pill_bg = pill_dim_bg; zc_pill_fg = pill_dim_fg;
+                if (rz->has_release) {
+                    snprintf(s_zc_sub, sizeof(s_zc_sub), "Latest: %.24s | not installed in extras/.", rz->tag);
+                } else {
+                    snprintf(s_zc_sub, sizeof(s_zc_sub), "%s",
+                             rz->err[0] ? rz->err : "Not installed in extras/.");
+                }
+            }
+
+            /* Secondary 2: ZuPather */
+#ifdef __ANDROID__
+            snprintf(s_zp_pill, sizeof(s_zp_pill), "Desktop Tool");
+            zp_pill_bg = pill_blue_bg; zp_pill_fg = pill_blue_fg;
+            if (zp->release.has_release) {
+                snprintf(s_zp_sub, sizeof(s_zp_sub), "Path Editor (Windows/Linux) | Latest %.24s.", zp->release.tag);
+            } else {
+                snprintf(s_zp_sub, sizeof(s_zp_sub), "Path Editor (Windows/Linux) | view releases online.");
+            }
+#else
+            if (zp->installed_locally) {
+                const char *zptag = zp->installed_tag[0] ? zp->installed_tag : "installed";
+                if (zp->release.update_available && zp->release.has_release) {
+                    snprintf(s_zp_pill, sizeof(s_zp_pill), "Update");
+                    zp_pill_bg = pill_green_bg; zp_pill_fg = pill_green_fg;
+                    snprintf(s_zp_sub, sizeof(s_zp_sub), "%.24s -> %.24s available.", zptag, zp->release.tag);
+                } else if (zp->release.has_release) {
+                    snprintf(s_zp_pill, sizeof(s_zp_pill), "Up to date");
+                    zp_pill_bg = pill_green_bg; zp_pill_fg = pill_green_fg;
+                    snprintf(s_zp_sub, sizeof(s_zp_sub), "Installed %.24s in extras/tools/ZuPather/.", zptag);
+                } else {
+                    snprintf(s_zp_pill, sizeof(s_zp_pill), "Path Editor");
+                    zp_pill_bg = pill_blue_bg; zp_pill_fg = pill_blue_fg;
+                    snprintf(s_zp_sub, sizeof(s_zp_sub), "Installed %.24s | %s",
+                             zptag, zp->release.err[0] ? zp->release.err : "unable to check upstream.");
+                }
+            } else {
+                snprintf(s_zp_pill, sizeof(s_zp_pill), "Not installed");
+                zp_pill_bg = pill_dim_bg; zp_pill_fg = pill_dim_fg;
+                if (zp->release.has_release) {
+                    snprintf(s_zp_sub, sizeof(s_zp_sub), "Latest %.24s | standalone path editor.", zp->release.tag);
+                } else {
+                    snprintf(s_zp_sub, sizeof(s_zp_sub), "Standalone path editor (not installed).");
+                }
+            }
+#endif
+
+            /* Secondary 3: ZuLuxer */
+            if (st->updates.zuluxer_coming_soon || !rx->has_release) {
+                snprintf(s_zx_pill, sizeof(s_zx_pill), "Coming Soon");
+                zx_pill_bg = pill_amber_bg; zx_pill_fg = pill_amber_fg;
+                snprintf(s_zx_sub, sizeof(s_zx_sub), "Zuma Luxor Enhanced | Partnered mod/patch (upcoming).");
+            } else if (st->updates.installed_zuluxer_valid) {
+                const char *xtag = st->updates.installed_zuluxer_tag[0] ? st->updates.installed_zuluxer_tag : "installed";
+                if (rx->update_available) {
+                    snprintf(s_zx_pill, sizeof(s_zx_pill), "Update");
+                    zx_pill_bg = pill_green_bg; zx_pill_fg = pill_green_fg;
+                    snprintf(s_zx_sub, sizeof(s_zx_sub), "Zuma Luxor Enhanced | %.24s -> %.24s.", xtag, rx->tag);
+                } else {
+                    snprintf(s_zx_pill, sizeof(s_zx_pill), "Up to date");
+                    zx_pill_bg = pill_green_bg; zx_pill_fg = pill_green_fg;
+                    snprintf(s_zx_sub, sizeof(s_zx_sub), "Zuma Luxor Enhanced | %.24s.", xtag);
+                }
+            } else {
+                snprintf(s_zx_pill, sizeof(s_zx_pill), "Available");
+                zx_pill_bg = pill_green_bg; zx_pill_fg = pill_green_fg;
+                snprintf(s_zx_sub, sizeof(s_zx_sub), "Zuma Luxor Enhanced | Latest %.24s.", rx->tag);
             }
         }
 
-        CLAY_TEXT(CLAY_STRING("Software Updates"), CLAY_TEXT_CONFIG({
-            .fontId = 4, .fontSize = 16, .textColor = c_col(pal->text_accent_blue)
-        }));
-        CLAY(CLAY_ID("ZLUpdCard1"), {
-            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 12, 12, 10, 10 }, .childGap = 4 },
-            .backgroundColor = c_col(pal->card_bg), .cornerRadius = CLAY_CORNER_RADIUS(6),
-            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
+        bool zl_can_upd = !st->updates.checking && rl->update_available && rl->browser_url[0] != '\0';
+        bool zc_can_upd = !st->updates.checking && st->updates.installed_zc_valid && rz->update_available && rz->browser_url[0] != '\0';
+        bool zc_show_inst = !st->updates.checking && !st->updates.installed_zc_valid;
+#ifndef __ANDROID__
+        bool zp_can_dl = !st->updates.checking && zp->release.has_release && zp->release.browser_url[0] != '\0' &&
+                         (!zp->installed_locally || zp->release.update_available);
+#endif
+        bool zx_can_open = !st->updates.checking && !st->updates.zuluxer_coming_soon && rx->has_release;
+
+        CLAY(CLAY_ID("ZLUpdHdr"), {
+            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 2 }
         }) {
-            CLAY_TEXT(c_str(s_zl_hdr), CLAY_TEXT_CONFIG({
-                .fontId = 1, .fontSize = 13,
-                .textColor = c_col(rl->update_available ? pal->text_accent_green : pal->text_primary)
+            CLAY_TEXT(CLAY_STRING("Software Updates"), CLAY_TEXT_CONFIG({
+                .fontId = 4, .fontSize = 16, .textColor = c_col(pal->text_accent_blue)
             }));
-            CLAY_TEXT(c_str(s_zl_sub), CLAY_TEXT_CONFIG({
-                .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary)
+            CLAY_TEXT(CLAY_STRING("Primary launcher updates and secondary ecosystem packages."), CLAY_TEXT_CONFIG({
+                .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE
             }));
         }
-        CLAY(CLAY_ID("ZLUpdCard2"), {
-            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 12, 12, 10, 10 }, .childGap = 4 },
-            .backgroundColor = c_col(pal->card_bg), .cornerRadius = CLAY_CORNER_RADIUS(6),
+
+        /* Primary Card: ZuLauncher Self-Update ONLY */
+        CLAY(CLAY_ID("ZLUpdPriCard"), {
+            .layout = {
+                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                .padding = { 12, 12, 9, 10 },
+                .childGap = 7
+            },
+            .backgroundColor = c_col(pal->card_bg),
+            .cornerRadius = CLAY_CORNER_RADIUS(6),
+            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(rl->update_available ? pal->text_accent_blue : pal->card_border) }
+        }) {
+            CLAY_TEXT(CLAY_STRING("ZULAUNCHER - PRIMARY"), CLAY_TEXT_CONFIG({
+                .fontId = 4, .fontSize = 10, .textColor = c_col(pal->text_accent_blue), .wrapMode = CLAY_TEXT_WRAP_NONE
+            }));
+            CLAY(CLAY_ID("ZLUpdPriDiv"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+                .backgroundColor = c_col(div_col)
+            }) {}
+            CLAY(CLAY_ID("ZLUpdPriRow"), {
+                .layout = {
+                    .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                    .childGap = 10,
+                    .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
+                }
+            }) {
+                CLAY(CLAY_ID("ZLUpdPriInfo"), {
+                    .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 3 }
+                }) {
+                    CLAY(CLAY_ID("ZLUpdPriTitleRow"), {
+                        .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0) }, .childGap = 6, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                    }) {
+                        CLAY_TEXT(c_str(s_zl_hdr), CLAY_TEXT_CONFIG({
+                            .fontId = 1, .fontSize = 13,
+                            .textColor = c_col(rl->update_available ? pal->text_accent_green : pal->text_primary),
+                            .wrapMode = CLAY_TEXT_WRAP_NONE
+                        }));
+                        CLAY(CLAY_ID("ZLUpdPriPill"), {
+                            .layout = { .padding = { 6, 6, 1, 1 }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } },
+                            .backgroundColor = c_col(zl_pill_bg), .cornerRadius = CLAY_CORNER_RADIUS(4)
+                        }) {
+                            CLAY_TEXT(c_str(s_zl_pill), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 10, .textColor = c_col(zl_pill_fg), .wrapMode = CLAY_TEXT_WRAP_NONE
+                            }));
+                        }
+                    }
+                    CLAY_TEXT(c_str(s_zl_sub), CLAY_TEXT_CONFIG({
+                        .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary)
+                    }));
+                }
+                if (zl_can_upd) {
+                    build_zc_btn("BtnUpdPriSelf", 0, "Update Now", ZL_BTN_PRIMARY_BLUE, true,
+                                 98.0f, 26.0f, false, 11, pal, dark, on_click_upd_launcher, st);
+                }
+            }
+        }
+
+        /* Single Grouped Secondary Card: ZuCompleluxe, ZuPather, ZuLuxer */
+        CLAY(CLAY_ID("ZLUpdSecCard"), {
+            .layout = {
+                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                .padding = { 12, 12, 9, 8 },
+                .childGap = 6
+            },
+            .backgroundColor = c_col(pal->card_bg),
+            .cornerRadius = CLAY_CORNER_RADIUS(6),
             .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
         }) {
-            CLAY_TEXT(c_str(s_zc_hdr), CLAY_TEXT_CONFIG({
-                .fontId = 1, .fontSize = 13,
-                .textColor = c_col(rz->update_available ? pal->text_accent_green : (rz->auth_required ? pal->text_accent_amber : pal->text_primary))
+            CLAY_TEXT(CLAY_STRING("ECOSYSTEM PACKAGES & TOOLS (SECONDARY)"), CLAY_TEXT_CONFIG({
+                .fontId = 4, .fontSize = 10, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE
             }));
-            CLAY_TEXT(c_str(s_zc_sub), CLAY_TEXT_CONFIG({
-                .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary)
-            }));
+            CLAY(CLAY_ID("ZLUpdSecDiv0"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+                .backgroundColor = c_col(div_col)
+            }) {}
+
+            /* Row 1: ZuCompleluxe */
+            CLAY(CLAY_ID("ZLUpdRowZC"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 0, 0, 2, 2 }, .childGap = 10, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+            }) {
+                CLAY(CLAY_ID("ZLUpdRowZCInfo"), {
+                    .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 2 }
+                }) {
+                    CLAY(CLAY_ID("ZLUpdZCTitleRow"), {
+                        .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0) }, .childGap = 6, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                    }) {
+                        CLAY_TEXT(c_str(s_zc_title), CLAY_TEXT_CONFIG({
+                            .fontId = 1, .fontSize = 12,
+                            .textColor = c_col(zc_can_upd ? pal->text_accent_green : pal->text_primary),
+                            .wrapMode = CLAY_TEXT_WRAP_NONE
+                        }));
+                        CLAY(CLAY_ID("ZLUpdZCPill"), {
+                            .layout = { .padding = { 5, 5, 1, 1 } },
+                            .backgroundColor = c_col(zc_pill_bg), .cornerRadius = CLAY_CORNER_RADIUS(4)
+                        }) {
+                            CLAY_TEXT(c_str(s_zc_pill), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 9, .textColor = c_col(zc_pill_fg), .wrapMode = CLAY_TEXT_WRAP_NONE
+                            }));
+                        }
+                    }
+                    CLAY_TEXT(c_str(s_zc_sub), CLAY_TEXT_CONFIG({
+                        .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary)
+                    }));
+                }
+                if (zc_can_upd) {
+                    build_zc_btn("BtnUpdZC", 0, "Update", ZL_BTN_PRIMARY_BLUE, true,
+                                 88.0f, 24.0f, false, 11, pal, dark, on_click_upd_zc, st);
+                } else if (zc_show_inst) {
+                    build_zc_btn("BtnUpdZCInst", 0, "Install...", ZL_BTN_NEUTRAL, !st->busy,
+                                 88.0f, 24.0f, false, 11, pal, dark, on_click_upd_install_zc, st);
+                } else {
+                    build_zc_btn("BtnUpdZCIdle", 0, st->updates.checking ? "Checking" : "Up to date", ZL_BTN_NEUTRAL, false,
+                                 88.0f, 24.0f, false, 11, pal, dark, NULL, st);
+                }
+            }
+
+            CLAY(CLAY_ID("ZLUpdSecDiv1"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+                .backgroundColor = c_col(div_col)
+            }) {}
+
+            /* Row 2: ZuPather */
+            CLAY(CLAY_ID("ZLUpdRowZP"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 0, 0, 2, 2 }, .childGap = 10, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+            }) {
+                CLAY(CLAY_ID("ZLUpdRowZPInfo"), {
+                    .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 2 }
+                }) {
+                    CLAY(CLAY_ID("ZLUpdZPTitleRow"), {
+                        .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0) }, .childGap = 6, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                    }) {
+                        CLAY_TEXT(c_str(s_zp_title), CLAY_TEXT_CONFIG({
+                            .fontId = 1, .fontSize = 12,
+                            .textColor = c_col((zp->installed_locally && zp->release.update_available) ? pal->text_accent_green : pal->text_primary),
+                            .wrapMode = CLAY_TEXT_WRAP_NONE
+                        }));
+                        CLAY(CLAY_ID("ZLUpdZPPill"), {
+                            .layout = { .padding = { 5, 5, 1, 1 } },
+                            .backgroundColor = c_col(zp_pill_bg), .cornerRadius = CLAY_CORNER_RADIUS(4)
+                        }) {
+                            CLAY_TEXT(c_str(s_zp_pill), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 9, .textColor = c_col(zp_pill_fg), .wrapMode = CLAY_TEXT_WRAP_NONE
+                            }));
+                        }
+                    }
+                    CLAY_TEXT(c_str(s_zp_sub), CLAY_TEXT_CONFIG({
+                        .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary)
+                    }));
+                }
+#ifdef __ANDROID__
+                build_zc_btn("BtnUpdZPRel", 0, "Releases", ZL_BTN_NEUTRAL, true,
+                             88.0f, 24.0f, false, 11, pal, dark, on_click_upd_zp_releases, st);
+#else
+                if (zp_can_dl) {
+                    build_zc_btn("BtnUpdZP", 0, zp->installed_locally ? "Update" : "Install",
+                                 zp->installed_locally ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL, !st->busy,
+                                 88.0f, 24.0f, false, 11, pal, dark, on_click_upd_zp, st);
+                } else {
+                    build_zc_btn("BtnUpdZPIdle", 0, st->updates.checking ? "Checking" : "Up to date", ZL_BTN_NEUTRAL, false,
+                                 88.0f, 24.0f, false, 11, pal, dark, NULL, st);
+                }
+#endif
+            }
+
+            CLAY(CLAY_ID("ZLUpdSecDiv2"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+                .backgroundColor = c_col(div_col)
+            }) {}
+
+            /* Row 3: ZuLuxer */
+            CLAY(CLAY_ID("ZLUpdRowZX"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 0, 0, 2, 2 }, .childGap = 10, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+            }) {
+                CLAY(CLAY_ID("ZLUpdRowZXInfo"), {
+                    .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 2 }
+                }) {
+                    CLAY(CLAY_ID("ZLUpdZXTitleRow"), {
+                        .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0) }, .childGap = 6, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+                    }) {
+                        CLAY_TEXT(c_str(s_zx_title), CLAY_TEXT_CONFIG({
+                            .fontId = 1, .fontSize = 12,
+                            .textColor = c_col(zx_can_open && rx->update_available ? pal->text_accent_green : pal->text_primary),
+                            .wrapMode = CLAY_TEXT_WRAP_NONE
+                        }));
+                        CLAY(CLAY_ID("ZLUpdZXPill"), {
+                            .layout = { .padding = { 5, 5, 1, 1 } },
+                            .backgroundColor = c_col(zx_pill_bg), .cornerRadius = CLAY_CORNER_RADIUS(4)
+                        }) {
+                            CLAY_TEXT(c_str(s_zx_pill), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 9, .textColor = c_col(zx_pill_fg), .wrapMode = CLAY_TEXT_WRAP_NONE
+                            }));
+                        }
+                    }
+                    CLAY_TEXT(c_str(s_zx_sub), CLAY_TEXT_CONFIG({
+                        .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary)
+                    }));
+                }
+                if (zx_can_open) {
+                    build_zc_btn("BtnUpdZXView", 0, "Releases", ZL_BTN_NEUTRAL, true,
+                                 88.0f, 24.0f, false, 11, pal, dark, on_click_upd_zuluxer_open, st);
+                } else {
+                    build_zc_btn("BtnUpdZXSoon", 0, st->updates.checking ? "Checking" : "Soon", ZL_BTN_NEUTRAL, false,
+                                 88.0f, 24.0f, false, 11, pal, dark, NULL, st);
+                }
+            }
         }
+
+        /* Bottom Action Bar: Primary (ZuLauncher) actions */
         CLAY(CLAY_ID("ZLUpdBtns"), {
             .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
         }) {
-            bool any_upd = (rl->update_available && rl->browser_url[0]) ||
-                           (st->updates.installed_zc_valid && rz->update_available && rz->browser_url[0]);
-            if (rl->update_available && st->updates.installed_zc_valid && rz->update_available) {
-                build_zc_btn("BtnUpdAll", 0, "Update Both", ZL_BTN_PRIMARY_BLUE, any_upd && !st->updates.checking,
-                             116.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_upd_all, st);
-            } else if (st->updates.installed_zc_valid && rz->update_available && rz->browser_url[0]) {
-                build_zc_btn("BtnUpdZC", 0, "Download & Install", ZL_BTN_PRIMARY_BLUE, !st->updates.checking,
-                             142.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_upd_zc, st);
-            } else if (rl->update_available && rl->browser_url[0]) {
-                build_zc_btn("BtnUpdSelf", 0, "Download & Install", ZL_BTN_PRIMARY_BLUE, !st->updates.checking,
-                             142.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_upd_launcher, st);
+            if (zl_can_upd) {
+                build_zc_btn("BtnUpdSelf", 0, "Update ZuLauncher", ZL_BTN_PRIMARY_BLUE, true,
+                             138.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_upd_launcher, st);
+                build_zc_btn("BtnUpdChk", 0, "Check Again", ZL_BTN_NEUTRAL, true,
+                             96.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_upd_check_again, st);
             } else {
                 build_zc_btn("BtnUpdChk", 0, st->updates.checking ? "Checking..." : "Check Again", ZL_BTN_PRIMARY_BLUE,
                              !st->updates.checking, 108.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_upd_check_again, st);
             }
-            build_zc_btn("BtnUpdRel", 0, "Open Releases", ZL_BTN_NEUTRAL, true, 108.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_upd_releases, st);
+            build_zc_btn("BtnUpdRel", 0, "ZuLauncher Releases", ZL_BTN_NEUTRAL, true,
+                         142.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_upd_releases, st);
             CLAY(CLAY_ID("ZLUpdSp"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
             build_zc_btn("BtnUpdCls", 0, "Close", ZL_BTN_NEUTRAL, true, 72.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
         }

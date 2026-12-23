@@ -107,9 +107,11 @@ static int score_asset_name(
         return -1;
     }
 
-    if (app == ZL_APP_ZUCOMPLELUXE) {
-        bool has_lite = ci_contains_u(name, "-lite");
-        if (has_lite != want_lite) return -1;
+    if (app == ZL_APP_ZUCOMPLELUXE || app == ZL_APP_ZULUXER) {
+        if (app == ZL_APP_ZUCOMPLELUXE) {
+            bool has_lite = ci_contains_u(name, "-lite");
+            if (has_lite != want_lite) return -1;
+        }
         if (for_zc_assets_unpack) {
             if (ci_ends_u(name, ".apk")) return 120;
             if (ci_contains_u(name, "android") && ci_ends_u(name, ".zip")) return 110;
@@ -424,6 +426,9 @@ static bool query_single_release(
     } else if (app == ZL_APP_ZUPATHER) {
         url = (provider == ZL_PROV_GITLAB) ? ZL_GL_ZUPATHER_LIST_CASED : ZL_GH_ZUPATHER_LATEST;
         web_url = (provider == ZL_PROV_GITLAB) ? ZL_GL_ZUPATHER_WEB : ZL_GH_ZUPATHER_WEB;
+    } else if (app == ZL_APP_ZULUXER) {
+        url = (provider == ZL_PROV_GITLAB) ? ZL_GL_ZULUXER_LIST : ZL_GH_ZULUXER_LATEST;
+        web_url = (provider == ZL_PROV_GITLAB) ? ZL_GL_ZULUXER_WEB : ZL_GH_ZULUXER_WEB;
     } else {
         if (want_lite) {
             url = (provider == ZL_PROV_GITLAB) ? ZL_GL_LITE_LIST : ZL_GH_LITE_LATEST;
@@ -533,6 +538,45 @@ static void query_with_fallback(
     *out = gh;
 }
 
+static void read_local_zuluxer_meta(const char *game_root, bool *out_present, char *out_tag, size_t tag_cap) {
+    if (out_present) *out_present = false;
+    if (out_tag && tag_cap > 0) out_tag[0] = '\0';
+    if (!game_root || !game_root[0]) return;
+    char pbase[ZL_PATH_MAX], pdir[ZL_PATH_MAX];
+    zl_path_join(pbase, sizeof(pbase), game_root, ZL_PATCH_REL);
+    zl_path_join(pdir, sizeof(pdir), pbase, "ZuLuxer");
+    if (!zl_dir_exists(pdir)) return;
+    if (out_present) *out_present = true;
+
+    const char *meta_names[2] = { ".zl_zc_meta.ini", ".zl_tag" };
+    for (int i = 0; i < 2; ++i) {
+        char mp[ZL_PATH_MAX];
+        zl_path_join(mp, sizeof(mp), pdir, meta_names[i]);
+        FILE *fp = fopen(mp, "r");
+        if (!fp) continue;
+        char line[160];
+        while (fgets(line, sizeof(line), fp)) {
+            char *eq = strchr(line, '=');
+            char *val = line;
+            if (eq && strncmp(line, "tag=", 4) == 0) {
+                val = eq + 1;
+            } else if (i == 0) {
+                continue;
+            }
+            size_t l = strlen(val);
+            while (l > 0 && (val[l - 1] == '\n' || val[l - 1] == '\r' || val[l - 1] == ' ' || val[l - 1] == '\t')) {
+                val[--l] = '\0';
+            }
+            if (val[0] && out_tag && tag_cap > 0) {
+                snprintf(out_tag, tag_cap, "%s", val);
+                break;
+            }
+        }
+        fclose(fp);
+        if (out_tag && out_tag[0]) break;
+    }
+}
+
 void zl_check_all_updates(
     const char *game_root,
     const ZlRepoAuth *auth,
@@ -547,13 +591,16 @@ void zl_check_all_updates(
 
     ZlTargetOs os_kind = zl_current_target_os();
 
-    /* 1. Check ZuLauncher self-update */
+    /* 1. PRIMARY: Check ZuLauncher self-update */
     query_with_fallback(ZL_APP_ZULAUNCHER, false, os_kind, false, auth, http, &out->launcher);
     if (out->launcher.has_release && zl_compare_semver(out->launcher.tag, ZL_VERSION_STR) > 0) {
         out->launcher.update_available = true;
+    } else if (!out->launcher.has_release && out->launcher.http_code == 404) {
+        snprintf(out->launcher.err, sizeof(out->launcher.err),
+                 "No upstream release published yet (local " ZL_VERSION_STR " build).");
     }
 
-    /* 2. Check ZuCompleluxe (Full when installed or authenticated, Lite fallback otherwise) */
+    /* 2. SECONDARY: Check ZuCompleluxe (Full when installed or default, Lite if Lite is installed) */
     bool zc_present = false, is_lite = false, fg = true, off_sph = true;
     int tw = 1200, th = 675;
     char itag[64] = { 0 };
@@ -579,6 +626,26 @@ void zl_check_all_updates(
             out->compleluxe.update_available = true;
         }
     }
+
+    /* 3. SECONDARY: Check ZuPather (Path Editor) */
+    zl_check_zupather(game_root, auth, http, &out->zupather);
+
+    /* 4. SECONDARY: Check ZuLuxer (Zuma Luxor Enhanced - Coming Soon until published) */
+    read_local_zuluxer_meta(game_root, &out->installed_zuluxer_valid,
+                            out->installed_zuluxer_tag, sizeof(out->installed_zuluxer_tag));
+    query_with_fallback(ZL_APP_ZULUXER, false, os_kind, true, auth, http, &out->zuluxer);
+    if (out->zuluxer.has_release) {
+        out->zuluxer_coming_soon = false;
+        if (!out->installed_zuluxer_valid || !out->installed_zuluxer_tag[0] ||
+            zl_compare_semver(out->zuluxer.tag, out->installed_zuluxer_tag) > 0) {
+            out->zuluxer.update_available = true;
+        }
+    } else {
+        out->zuluxer_coming_soon = true;
+        snprintf(out->zuluxer.err, sizeof(out->zuluxer.err),
+                 "Coming soon - Zuma Luxor Enhanced (no release published yet).");
+    }
+
     out->checked = true;
 }
 

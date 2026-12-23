@@ -698,25 +698,32 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnTouch(
     float ly = y / sc;
 
     pthread_mutex_lock(&s_ui_mtx);
+    static float prev_lx = 0.0f;
     static float prev_ly = 0.0f;
     if (action == 0) {
         s_ptr_x = lx;
         s_ptr_y = ly;
+        prev_lx = lx;
         prev_ly = ly;
         s_ptr_down = true;
-        s_clicked_pending = true;
+        s_clicked_pending = !zl_ui_handle_pointer_down(&s_ui, lx, ly);
     } else if (action == 2) {
+        float dx = -(lx - prev_lx) * 0.04f;
         float dy = (ly - prev_ly) * 0.05f;
+        prev_lx = lx;
         prev_ly = ly;
         s_ptr_x = lx;
         s_ptr_y = ly;
-        if (dy != 0.0f) {
-            zl_ui_handle_scroll(&s_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(), lx, dy);
+        if (s_ui.scroll_drag_kind != 0) {
+            zl_ui_handle_pointer_move(&s_ui, lx, ly);
+        } else if (dx != 0.0f || dy != 0.0f) {
+            zl_ui_handle_scroll_ex(&s_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(), lx, dx, dy, false);
         }
     } else {
         s_ptr_x = lx;
         s_ptr_y = ly;
         s_ptr_down = false;
+        zl_ui_handle_pointer_up(&s_ui);
     }
     s_dirty = true;
     pthread_mutex_unlock(&s_ui_mtx);
@@ -725,12 +732,12 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnTouch(
 JNIEXPORT void JNICALL
 Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnScroll(
     JNIEnv *env, jclass cls, jfloat x, jfloat y, jfloat dx, jfloat dy) {
-    (void)env; (void)cls; (void)dx; (void)y;
+    (void)env; (void)cls; (void)y;
     float sc = zc_clay_gles_ui_scale();
     if (sc < 0.5f) sc = 1.0f;
     pthread_mutex_lock(&s_ui_mtx);
     s_wheel_dy += dy;
-    zl_ui_handle_scroll(&s_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(), x / sc, dy);
+    zl_ui_handle_scroll_ex(&s_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(), x / sc, dx, dy, false);
     s_dirty = true;
     pthread_mutex_unlock(&s_ui_mtx);
 }

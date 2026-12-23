@@ -1021,6 +1021,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (nx != g_app.mouse_x || ny != g_app.mouse_y) {
                 g_app.mouse_x = nx;
                 g_app.mouse_y = ny;
+                if (g_app.mouse_down) {
+                    if (g_app.main_clay_ctx) Clay_SetCurrentContext(g_app.main_clay_ctx);
+                    zl_ui_handle_pointer_move(&g_app.ui, nx, ny);
+                }
                 g_app.dirty = true;
                 InvalidateRect(hwnd, NULL, FALSE);
             }
@@ -1031,10 +1035,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_app.mouse_y = (float)GET_Y_LPARAM(lParam);
             g_app.mouse_down = true;
             {
-                RECT rc;
-                GetClientRect(hwnd, &rc);
-                dispatch_win32_click(hwnd, rc.right - rc.left, rc.bottom - rc.top,
-                                     g_app.mouse_x, g_app.mouse_y, false);
+                if (g_app.main_clay_ctx) Clay_SetCurrentContext(g_app.main_clay_ctx);
+                if (zl_ui_handle_pointer_down(&g_app.ui, g_app.mouse_x, g_app.mouse_y)) {
+                    SetCapture(hwnd);
+                } else {
+                    RECT rc;
+                    GetClientRect(hwnd, &rc);
+                    dispatch_win32_click(hwnd, rc.right - rc.left, rc.bottom - rc.top,
+                                         g_app.mouse_x, g_app.mouse_y, false);
+                }
             }
             g_app.dirty = true;
             InvalidateRect(hwnd, NULL, FALSE);
@@ -1042,15 +1051,38 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return 0;
         case WM_LBUTTONUP:
             g_app.mouse_down = false;
+            if (g_app.ui.scroll_drag_kind != 0) {
+                zl_ui_handle_pointer_up(&g_app.ui);
+                if (GetCapture() == hwnd) ReleaseCapture();
+            }
             g_app.dirty = true;
             InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (g_app.ui.scroll_drag_kind != 0) {
+                zl_ui_handle_pointer_up(&g_app.ui);
+                g_app.mouse_down = false;
+                g_app.dirty = true;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
             return 0;
         case WM_MOUSEWHEEL: {
             RECT rc;
             GetClientRect(hwnd, &rc);
             float dy = (float)GET_WHEEL_DELTA_WPARAM(wParam) / 120.0f;
+            bool shift = (LOWORD(wParam) & MK_SHIFT) != 0 || (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             if (g_app.main_clay_ctx) Clay_SetCurrentContext(g_app.main_clay_ctx);
-            zl_ui_handle_scroll(&g_app.ui, (float)(rc.right - rc.left), (float)(rc.bottom - rc.top), g_app.mouse_x, dy);
+            zl_ui_handle_scroll_ex(&g_app.ui, (float)(rc.right - rc.left), (float)(rc.bottom - rc.top), g_app.mouse_x, 0.0f, dy, shift);
+            g_app.dirty = true;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        case 0x020E: { /* WM_MOUSEHWHEEL */
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            float dx = (float)GET_WHEEL_DELTA_WPARAM(wParam) / 120.0f;
+            if (g_app.main_clay_ctx) Clay_SetCurrentContext(g_app.main_clay_ctx);
+            zl_ui_handle_scroll_ex(&g_app.ui, (float)(rc.right - rc.left), (float)(rc.bottom - rc.top), g_app.mouse_x, dx, 0.0f, false);
             g_app.dirty = true;
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
@@ -1070,6 +1102,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == VK_BACK) kc = 8;
             else if (wParam == VK_RETURN) kc = 13;
             else if (wParam == VK_ESCAPE) kc = 27;
+            else if (wParam == VK_LEFT) kc = ZL_KEY_LEFT;
+            else if (wParam == VK_RIGHT) kc = ZL_KEY_RIGHT;
+            else if (wParam == VK_HOME) kc = ZL_KEY_HOME;
             else if (wParam == VK_F5) kc = 116;
             else if (wParam == VK_OEM_COMMA) kc = ',';
             else if (wParam >= 'A' && wParam <= 'Z') kc = (int)wParam;

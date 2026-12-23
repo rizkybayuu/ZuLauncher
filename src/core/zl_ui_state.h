@@ -67,6 +67,10 @@ typedef enum {
 
 #define ZL_MAX_LOG_LINES 256
 
+#define ZL_KEY_LEFT   0x1001
+#define ZL_KEY_RIGHT  0x1002
+#define ZL_KEY_HOME   0x1003
+
 typedef struct {
     char                game_root[ZL_PATH_MAX];
     ZlValidationReport  report;
@@ -103,6 +107,14 @@ typedef struct {
     float               console_scroll_y;
     float               console_content_h;
     float               console_view_h;
+    float               console_scroll_x;
+    float               console_content_w;
+    float               console_view_w;
+    int                 scroll_drag_kind;    /* 0=none, 1=ModsVSB, 2=PatchesVSB, 3=ConVSB, 4=ConHSB, 5=ConPan */
+    float               scroll_drag_start_x;
+    float               scroll_drag_start_y;
+    float               scroll_drag_start_sx;
+    float               scroll_drag_start_sy;
     bool                scroll_console_to_bottom;
     float               modal_scroll_y;
     int                 copy_log_ticks;
@@ -193,6 +205,10 @@ void zl_ui_format_all_logs(const ZlUiState *st, char *out_buf, size_t cap);
 
 /* Interactive scroll routing for dual rectangular Mod/Patch panes & Diagnostic Console. */
 void zl_ui_handle_scroll(ZlUiState *st, float win_w, float win_h, float pointer_x, float wheel_dy);
+void zl_ui_handle_scroll_ex(ZlUiState *st, float win_w, float win_h, float pointer_x, float wheel_dx, float wheel_dy, bool shift_down);
+bool zl_ui_handle_pointer_down(ZlUiState *st, float px, float py);
+bool zl_ui_handle_pointer_move(ZlUiState *st, float px, float py);
+void zl_ui_handle_pointer_up(ZlUiState *st);
 
 /* Keyboard & token-input helpers for shortcuts & Connect to GitHub/GitLab modals. */
 void zl_ui_on_text_input(ZlUiState *st, const char *utf8_text);

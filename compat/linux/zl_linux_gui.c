@@ -1428,6 +1428,9 @@ int main(int argc, char **argv) {
                         g_dirty = 1;
                     } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                         mouse_down = false;
+                        pthread_mutex_lock(&g_ui_mtx);
+                        zl_ui_handle_pointer_up(&g_ui);
+                        pthread_mutex_unlock(&g_ui_mtx);
                     }
                     break;
                 case SDL_MOUSEMOTION:
@@ -1439,6 +1442,12 @@ int main(int argc, char **argv) {
                     } else if (!g_modal_win && ev.motion.windowID == main_id) {
                         main_mx = (float)ev.motion.x;
                         main_my = (float)ev.motion.y;
+                        if (mouse_down) {
+                            pthread_mutex_lock(&g_ui_mtx);
+                            Clay_SetCurrentContext(g_main_clay_ctx);
+                            zl_ui_handle_pointer_move(&g_ui, main_mx, main_my);
+                            pthread_mutex_unlock(&g_ui_mtx);
+                        }
                         g_main_dirty = 1;
                         g_dirty = 1;
                     }
@@ -1456,7 +1465,12 @@ int main(int argc, char **argv) {
                             main_mx = (float)ev.button.x;
                             main_my = (float)ev.button.y;
                             mouse_down = true;
-                            clicked_main = true;
+                            bool consumed = false;
+                            pthread_mutex_lock(&g_ui_mtx);
+                            Clay_SetCurrentContext(g_main_clay_ctx);
+                            consumed = zl_ui_handle_pointer_down(&g_ui, main_mx, main_my);
+                            pthread_mutex_unlock(&g_ui_mtx);
+                            clicked_main = !consumed;
                             g_main_dirty = 1;
                             g_dirty = 1;
                         } else if (g_modal_win && ev.button.windowID == main_id) {
@@ -1475,6 +1489,9 @@ int main(int argc, char **argv) {
                             main_my = (float)ev.button.y;
                             g_main_dirty = 1;
                         }
+                        pthread_mutex_lock(&g_ui_mtx);
+                        zl_ui_handle_pointer_up(&g_ui);
+                        pthread_mutex_unlock(&g_ui_mtx);
                         mouse_down = false;
                         g_dirty = 1;
                     }
@@ -1494,6 +1511,9 @@ int main(int argc, char **argv) {
                     if (sym == SDLK_BACKSPACE) kc = 8;
                     else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) kc = 13;
                     else if (sym == SDLK_ESCAPE) kc = 27;
+                    else if (sym == SDLK_LEFT) kc = ZL_KEY_LEFT;
+                    else if (sym == SDLK_RIGHT) kc = ZL_KEY_RIGHT;
+                    else if (sym == SDLK_HOME) kc = ZL_KEY_HOME;
                     else if (sym == SDLK_F5) kc = 116;
                     else if (sym == SDLK_COMMA) kc = ',';
                     else if (sym >= SDLK_a && sym <= SDLK_z) kc = (int)sym;
@@ -1509,14 +1529,20 @@ int main(int argc, char **argv) {
                     break;
                 }
                 case SDL_MOUSEWHEEL: {
+                    float dx = (float)ev.wheel.x;
                     float dy = (float)ev.wheel.y;
+                    if (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
+                        dx = -dx;
+                        dy = -dy;
+                    }
+                    bool shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
                     wheel_dy += dy;
                     bool on_modal = (g_modal_win && ev.wheel.windowID == modal_id);
                     pthread_mutex_lock(&g_ui_mtx);
                     Clay_SetCurrentContext(on_modal && g_modal_clay_ctx ? g_modal_clay_ctx : g_main_clay_ctx);
                     zc_clay_gles_set_sdl_window(on_modal ? g_modal_win : g_win);
-                    zl_ui_handle_scroll(&g_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(),
-                                        on_modal ? modal_mx : main_mx, dy);
+                    zl_ui_handle_scroll_ex(&g_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(),
+                                           on_modal ? modal_mx : main_mx, dx, dy, shift);
                     pthread_mutex_unlock(&g_ui_mtx);
                     if (on_modal) g_modal_dirty = 1;
                     else g_main_dirty = 1;

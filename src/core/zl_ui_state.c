@@ -3,9 +3,12 @@
 #include "zl_version.h"
 
 #include "../../third_party/clay/clay.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static void clamp_scroll(ZlUiState *st);
 
 /* Exact ZuCompleluxe / ZuPather RGB Dark & Light Palettes (R, G, B, A packed RGBA32) */
 static const ZlThemePalette s_dark = {
@@ -328,6 +331,7 @@ void zl_ui_init(ZlUiState *st, const char *initial_dir) {
     st->zc_opts.target_h = 675;
     st->zc_res_preset = 1;
     st->console_view_h = 180.0f;
+    st->console_view_w = 560.0f;
     zl_featured_init_defaults(&st->featured);
     zl_repo_auth_init(&st->auth, NULL);
     refresh_auth_labels(st);
@@ -488,6 +492,23 @@ void zl_ui_on_key(ZlUiState *st, int key_code, bool ctrl_down) {
         st->modal = ZL_MODAL_NONE;
         return;
     }
+    if (st->modal == ZL_MODAL_NONE && st->open_menu == 0) {
+        if (key_code == ZL_KEY_LEFT) {
+            st->console_scroll_x -= 48.0f;
+            clamp_scroll(st);
+            return;
+        }
+        if (key_code == ZL_KEY_RIGHT) {
+            st->console_scroll_x += 48.0f;
+            clamp_scroll(st);
+            return;
+        }
+        if (key_code == ZL_KEY_HOME) {
+            st->console_scroll_x = 0.0f;
+            clamp_scroll(st);
+            return;
+        }
+    }
     if (st->busy || st->modal != ZL_MODAL_NONE) return;
 
     if (key_code == 116) { /* F5 */
@@ -560,6 +581,11 @@ static void clamp_scroll(ZlUiState *st) {
     if (max_c < 0.0f) max_c = 0.0f;
     if (st->console_scroll_y < 0.0f) st->console_scroll_y = 0.0f;
     if (st->console_scroll_y > max_c) st->console_scroll_y = max_c;
+
+    float max_cx = st->console_content_w - st->console_view_w;
+    if (max_cx < 0.0f) max_cx = 0.0f;
+    if (st->console_scroll_x < 0.0f) st->console_scroll_x = 0.0f;
+    if (st->console_scroll_x > max_cx) st->console_scroll_x = max_cx;
 }
 
 bool zl_ui_sync_scroll_metrics(ZlUiState *st) {
@@ -575,8 +601,12 @@ bool zl_ui_sync_scroll_metrics(ZlUiState *st) {
         st->patches_content_h = psd.contentDimensions.height;
     }
     bool snapped = false;
+    bool prev_need_hsb = (st->console_content_w > st->console_view_w + 2.0f && st->console_view_w > 20.0f);
+    float prev_cw = st->console_content_w;
     Clay_ScrollContainerData lsd = Clay_GetScrollContainerData(CLAY_ID("ZLConsoleScroll"));
     if (lsd.found) {
+        st->console_view_w    = lsd.scrollContainerDimensions.width;
+        st->console_content_w = lsd.contentDimensions.width;
         st->console_view_h    = lsd.scrollContainerDimensions.height;
         st->console_content_h = lsd.contentDimensions.height;
         float max_c = st->console_content_h - st->console_view_h;
@@ -588,33 +618,206 @@ bool zl_ui_sync_scroll_metrics(ZlUiState *st) {
             if (diff < -0.5f || diff > 0.5f) snapped = true;
         }
     }
+    bool now_need_hsb = (st->console_content_w > st->console_view_w + 2.0f && st->console_view_w > 20.0f);
+    if (prev_need_hsb != now_need_hsb) snapped = true;
+    if (now_need_hsb && fabsf(st->console_content_w - prev_cw) > 1.0f) snapped = true;
     float before_c = st->console_scroll_y;
+    float before_cx = st->console_scroll_x;
     clamp_scroll(st);
-    if (st->console_scroll_y != before_c) snapped = true;
+    if (st->console_scroll_y != before_c || st->console_scroll_x != before_cx) snapped = true;
     return snapped;
 }
 
-void zl_ui_handle_scroll(ZlUiState *st, float win_w, float win_h, float pointer_x, float wheel_dy) {
+void zl_ui_handle_scroll_ex(ZlUiState *st, float win_w, float win_h, float pointer_x, float wheel_dx, float wheel_dy, bool shift_down) {
     (void)win_w;
     (void)win_h;
     (void)pointer_x;
-    if (!st || wheel_dy == 0.0f) return;
-    float delta = -wheel_dy * 34.0f;
+    if (!st || (wheel_dx == 0.0f && wheel_dy == 0.0f)) return;
     if (st->modal != ZL_MODAL_NONE) {
-        st->modal_scroll_y += delta;
-        if (st->modal_scroll_y < 0.0f) st->modal_scroll_y = 0.0f;
+        if (wheel_dy != 0.0f) {
+            st->modal_scroll_y -= wheel_dy * 34.0f;
+            if (st->modal_scroll_y < 0.0f) st->modal_scroll_y = 0.0f;
+        }
         return;
     }
-    if (Clay_PointerOver(CLAY_ID("ZLModsScroll"))) {
-        st->mods_scroll_y += delta;
-    } else if (Clay_PointerOver(CLAY_ID("ZLPatchesScroll"))) {
-        st->patches_scroll_y += delta;
-    } else if (Clay_PointerOver(CLAY_ID("ZLConsoleScroll"))) {
-        st->console_scroll_y += delta;
-    } else {
-        st->console_scroll_y += delta;
+    if (wheel_dx != 0.0f) {
+        st->console_scroll_x += wheel_dx * 42.0f;
+    }
+    if (wheel_dy != 0.0f) {
+        if (shift_down ||
+            Clay_PointerOver(CLAY_ID("ZLConHSBTrack")) ||
+            Clay_PointerOver(CLAY_ID("ZLConHSBThumb"))) {
+            st->console_scroll_x -= wheel_dy * 48.0f;
+        } else if (Clay_PointerOver(CLAY_ID("ZLModsScroll"))) {
+            st->mods_scroll_y -= wheel_dy * 34.0f;
+        } else if (Clay_PointerOver(CLAY_ID("ZLPatchesScroll"))) {
+            st->patches_scroll_y -= wheel_dy * 34.0f;
+        } else {
+            st->console_scroll_y -= wheel_dy * 34.0f;
+        }
     }
     clamp_scroll(st);
+}
+
+void zl_ui_handle_scroll(ZlUiState *st, float win_w, float win_h, float pointer_x, float wheel_dy) {
+    zl_ui_handle_scroll_ex(st, win_w, win_h, pointer_x, 0.0f, wheel_dy, false);
+}
+
+static bool pt_in_clay_elem_sc(Clay_ElementId id, float px, float py) {
+    Clay_ElementData ed = Clay_GetElementData(id);
+    if (!ed.found) return false;
+    Clay_BoundingBox bb = ed.boundingBox;
+    return px >= bb.x && px <= bb.x + bb.width && py >= bb.y && py <= bb.y + bb.height;
+}
+
+bool zl_ui_handle_pointer_down(ZlUiState *st, float px, float py) {
+    if (!st || st->modal != ZL_MODAL_NONE || st->open_menu != 0 || !Clay_GetCurrentContext()) return false;
+    st->scroll_drag_kind = 0;
+
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLConHSBThumb"), px, py)) {
+        st->scroll_drag_kind = 4;
+        st->scroll_drag_start_x = px;
+        st->scroll_drag_start_sx = st->console_scroll_x;
+        return true;
+    }
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLConHSBTrack"), px, py)) {
+        Clay_ElementData tr = Clay_GetElementData(CLAY_ID("ZLConHSBTrack"));
+        float max_cx = st->console_content_w - st->console_view_w;
+        if (tr.found && tr.boundingBox.width > 1.0f && max_cx > 0.0f) {
+            float frac = (px - tr.boundingBox.x) / tr.boundingBox.width;
+            st->console_scroll_x = frac * max_cx;
+            clamp_scroll(st);
+        }
+        st->scroll_drag_kind = 4;
+        st->scroll_drag_start_x = px;
+        st->scroll_drag_start_sx = st->console_scroll_x;
+        return true;
+    }
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLConSBThumb"), px, py)) {
+        st->scroll_drag_kind = 3;
+        st->scroll_drag_start_y = py;
+        st->scroll_drag_start_sy = st->console_scroll_y;
+        return true;
+    }
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLConSBTrack"), px, py)) {
+        Clay_ElementData tr = Clay_GetElementData(CLAY_ID("ZLConSBTrack"));
+        float max_cy = st->console_content_h - st->console_view_h;
+        if (tr.found && tr.boundingBox.height > 1.0f && max_cy > 0.0f) {
+            float frac = (py - tr.boundingBox.y) / tr.boundingBox.height;
+            st->console_scroll_y = frac * max_cy;
+            clamp_scroll(st);
+        }
+        st->scroll_drag_kind = 3;
+        st->scroll_drag_start_y = py;
+        st->scroll_drag_start_sy = st->console_scroll_y;
+        return true;
+    }
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLModsSBThumb"), px, py)) {
+        st->scroll_drag_kind = 1;
+        st->scroll_drag_start_y = py;
+        st->scroll_drag_start_sy = st->mods_scroll_y;
+        return true;
+    }
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLModsSBTrack"), px, py)) {
+        Clay_ElementData tr = Clay_GetElementData(CLAY_ID("ZLModsSBTrack"));
+        float max_my = st->mods_content_h - st->mods_view_h;
+        if (tr.found && tr.boundingBox.height > 1.0f && max_my > 0.0f) {
+            float frac = (py - tr.boundingBox.y) / tr.boundingBox.height;
+            st->mods_scroll_y = frac * max_my;
+            clamp_scroll(st);
+        }
+        st->scroll_drag_kind = 1;
+        st->scroll_drag_start_y = py;
+        st->scroll_drag_start_sy = st->mods_scroll_y;
+        return true;
+    }
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLPatchesSBThumb"), px, py)) {
+        st->scroll_drag_kind = 2;
+        st->scroll_drag_start_y = py;
+        st->scroll_drag_start_sy = st->patches_scroll_y;
+        return true;
+    }
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLPatchesSBTrack"), px, py)) {
+        Clay_ElementData tr = Clay_GetElementData(CLAY_ID("ZLPatchesSBTrack"));
+        float max_py = st->patches_content_h - st->patches_view_h;
+        if (tr.found && tr.boundingBox.height > 1.0f && max_py > 0.0f) {
+            float frac = (py - tr.boundingBox.y) / tr.boundingBox.height;
+            st->patches_scroll_y = frac * max_py;
+            clamp_scroll(st);
+        }
+        st->scroll_drag_kind = 2;
+        st->scroll_drag_start_y = py;
+        st->scroll_drag_start_sy = st->patches_scroll_y;
+        return true;
+    }
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLConsoleScroll"), px, py)) {
+        st->scroll_drag_kind = 5;
+        st->scroll_drag_start_x = px;
+        st->scroll_drag_start_y = py;
+        st->scroll_drag_start_sx = st->console_scroll_x;
+        st->scroll_drag_start_sy = st->console_scroll_y;
+        return true;
+    }
+    return false;
+}
+
+bool zl_ui_handle_pointer_move(ZlUiState *st, float px, float py) {
+    if (!st || st->scroll_drag_kind == 0 || !Clay_GetCurrentContext()) return false;
+    switch (st->scroll_drag_kind) {
+        case 1: {
+            Clay_ElementData tr = Clay_GetElementData(CLAY_ID("ZLModsSBTrack"));
+            Clay_ElementData th = Clay_GetElementData(CLAY_ID("ZLModsSBThumb"));
+            float max_my = st->mods_content_h - st->mods_view_h;
+            float avail = (tr.found && th.found) ? (tr.boundingBox.height - th.boundingBox.height) : 0.0f;
+            if (avail > 1.0f && max_my > 0.0f) {
+                st->mods_scroll_y = st->scroll_drag_start_sy + ((py - st->scroll_drag_start_y) / avail) * max_my;
+            }
+            break;
+        }
+        case 2: {
+            Clay_ElementData tr = Clay_GetElementData(CLAY_ID("ZLPatchesSBTrack"));
+            Clay_ElementData th = Clay_GetElementData(CLAY_ID("ZLPatchesSBThumb"));
+            float max_py = st->patches_content_h - st->patches_view_h;
+            float avail = (tr.found && th.found) ? (tr.boundingBox.height - th.boundingBox.height) : 0.0f;
+            if (avail > 1.0f && max_py > 0.0f) {
+                st->patches_scroll_y = st->scroll_drag_start_sy + ((py - st->scroll_drag_start_y) / avail) * max_py;
+            }
+            break;
+        }
+        case 3: {
+            Clay_ElementData tr = Clay_GetElementData(CLAY_ID("ZLConSBTrack"));
+            Clay_ElementData th = Clay_GetElementData(CLAY_ID("ZLConSBThumb"));
+            float max_cy = st->console_content_h - st->console_view_h;
+            float avail = (tr.found && th.found) ? (tr.boundingBox.height - th.boundingBox.height) : 0.0f;
+            if (avail > 1.0f && max_cy > 0.0f) {
+                st->console_scroll_y = st->scroll_drag_start_sy + ((py - st->scroll_drag_start_y) / avail) * max_cy;
+            }
+            break;
+        }
+        case 4: {
+            Clay_ElementData tr = Clay_GetElementData(CLAY_ID("ZLConHSBTrack"));
+            Clay_ElementData th = Clay_GetElementData(CLAY_ID("ZLConHSBThumb"));
+            float max_cx = st->console_content_w - st->console_view_w;
+            float avail = (tr.found && th.found) ? (tr.boundingBox.width - th.boundingBox.width) : 0.0f;
+            if (avail > 1.0f && max_cx > 0.0f) {
+                st->console_scroll_x = st->scroll_drag_start_sx + ((px - st->scroll_drag_start_x) / avail) * max_cx;
+            }
+            break;
+        }
+        case 5:
+            st->console_scroll_x = st->scroll_drag_start_sx - (px - st->scroll_drag_start_x);
+            st->console_scroll_y = st->scroll_drag_start_sy - (py - st->scroll_drag_start_y);
+            break;
+        default:
+            return false;
+    }
+    clamp_scroll(st);
+    return true;
+}
+
+void zl_ui_handle_pointer_up(ZlUiState *st) {
+    if (!st) return;
+    st->scroll_drag_kind = 0;
 }
 
 /* ---------- Hover & Click Callbacks ---------- */
@@ -751,6 +954,8 @@ static void on_click_clear_log(Clay_ElementId id, Clay_PointerData pd, void *ud)
         st->log_count = 0;
         st->console_content_h = 0.0f;
         st->console_scroll_y = 0.0f;
+        st->console_content_w = 0.0f;
+        st->console_scroll_x = 0.0f;
     }
 }
 
@@ -1979,11 +2184,12 @@ static void render_vertical_scrollbar(
     float view_h,
     float content_h,
     float scroll_y,
-    bool dark
+    bool dark,
+    bool active_drag
 ) {
     uint32_t track_bg = dark ? 0x191C23FFu : 0xE8ECF2FFu;
     bool need_sb = (content_h > view_h + 2.0f && view_h > 20.0f);
-    Clay_ElementId tr_eid = CLAY_SIDI(c_str(track_id), 0);
+    Clay_ElementId tr_eid = CLAY_SID(c_str(track_id));
     Clay_ElementData tr_ed = Clay_GetElementData(tr_eid);
     float def_h = (view_h > 20.0f) ? view_h : 120.0f;
     float track_h = (tr_ed.found && tr_ed.boundingBox.height > 20.0f) ? tr_ed.boundingBox.height : def_h;
@@ -1996,8 +2202,8 @@ static void render_vertical_scrollbar(
     if (thumb_top < 0.0f) thumb_top = 0.0f;
     if (thumb_top > track_h - thumb_h) thumb_top = track_h - thumb_h;
 
-    Clay_ElementId th_eid = CLAY_SIDI(c_str(thumb_id), 0);
-    bool hov_th = Clay_PointerOver(th_eid);
+    Clay_ElementId th_eid = CLAY_SID(c_str(thumb_id));
+    bool hov_th = Clay_PointerOver(th_eid) || active_drag;
     uint32_t thumb_col = hov_th
         ? (dark ? 0x5F697DFFu : 0x8C94A0FFu)
         : (dark ? 0x414B5AFFu : 0xAFB6C3FFu);
@@ -2023,6 +2229,58 @@ static void render_vertical_scrollbar(
                 }
             }) {}
         }
+    }
+}
+
+static void render_horizontal_scrollbar(
+    const char *track_id,
+    const char *thumb_id,
+    float view_w,
+    float content_w,
+    float scroll_x,
+    bool dark,
+    bool active_drag
+) {
+    uint32_t track_bg = dark ? 0x191C23FFu : 0xE8ECF2FFu;
+    float max_sc = content_w - view_w;
+    if (max_sc < 0.0f) max_sc = 0.0f;
+    Clay_ElementId tr_eid = CLAY_SID(c_str(track_id));
+    Clay_ElementData tr_ed = Clay_GetElementData(tr_eid);
+    float def_w = (view_w > 20.0f) ? view_w : 240.0f;
+    float track_w = (tr_ed.found && tr_ed.boundingBox.width > 20.0f) ? tr_ed.boundingBox.width : def_w;
+    float ratio = (content_w > 1.0f) ? (view_w / content_w) : 1.0f;
+    float thumb_w = track_w * ratio;
+    if (thumb_w < 28.0f) thumb_w = 28.0f;
+    if (thumb_w > track_w) thumb_w = track_w;
+    float thumb_left = (max_sc > 0.0f) ? (scroll_x / max_sc) * (track_w - thumb_w) : 0.0f;
+    if (thumb_left < 0.0f) thumb_left = 0.0f;
+    if (thumb_left > track_w - thumb_w) thumb_left = track_w - thumb_w;
+
+    Clay_ElementId th_eid = CLAY_SID(c_str(thumb_id));
+    bool hov_th = Clay_PointerOver(th_eid) || active_drag;
+    uint32_t thumb_col = hov_th
+        ? (dark ? 0x5F697DFFu : 0x8C94A0FFu)
+        : (dark ? 0x414B5AFFu : 0xAFB6C3FFu);
+
+    CLAY(tr_eid, {
+        .layout = {
+            .layoutDirection = CLAY_LEFT_TO_RIGHT,
+            .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(6) }
+        },
+        .backgroundColor = c_col(track_bg)
+    }) {
+        CLAY(th_eid, {
+            .layout = { .sizing = { CLAY_SIZING_FIXED(thumb_w), CLAY_SIZING_FIXED(6) } },
+            .backgroundColor = c_col(thumb_col),
+            .cornerRadius = CLAY_CORNER_RADIUS(3),
+            .floating = {
+                .attachTo = CLAY_ATTACH_TO_PARENT,
+                .attachPoints = { .element = CLAY_ATTACH_POINT_LEFT_TOP, .parent = CLAY_ATTACH_POINT_LEFT_TOP },
+                .offset = { thumb_left, 0 },
+                .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT,
+                .zIndex = 5
+            }
+        }) {}
     }
 }
 
@@ -3829,7 +4087,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                 }
                             }
                             render_vertical_scrollbar("ZLModsSBTrack", "ZLModsSBThumb",
-                                                      st->mods_view_h, st->mods_content_h, st->mods_scroll_y, dark);
+                                                      st->mods_view_h, st->mods_content_h, st->mods_scroll_y, dark, st->scroll_drag_kind == 1);
                         }
                     }
 
@@ -4005,7 +4263,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                 }
                             }
                             render_vertical_scrollbar("ZLPatchesSBTrack", "ZLPatchesSBThumb",
-                                                      st->patches_view_h, st->patches_content_h, st->patches_scroll_y, dark);
+                                                      st->patches_view_h, st->patches_content_h, st->patches_scroll_y, dark, st->scroll_drag_kind == 2);
                         }
                     }
                 }
@@ -4039,36 +4297,56 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                     .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
                     .backgroundColor = c_col(pal->card_border)
                 }) {}
+                bool need_hsb = (st->console_content_w > st->console_view_w + 2.0f && st->console_view_w > 20.0f);
                 CLAY(CLAY_ID("ZCConsoleFrame"), {
                     .layout = {
-                        .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                        .layoutDirection = CLAY_TOP_TO_BOTTOM,
                         .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
-                        .padding = { 6, 4, 5, 5 },
-                        .childGap = 4
+                        .padding = { 6, 6, 5, 5 },
+                        .childGap = 3
                     },
                     .backgroundColor = c_col(pal->pane_bg),
                     .cornerRadius = CLAY_CORNER_RADIUS(4),
                     .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(inset_bd) }
                 }) {
-                    CLAY(CLAY_ID("ZLConsoleScroll"), {
+                    CLAY(CLAY_ID("ZCConsoleTopRow"), {
                         .layout = {
-                            .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                            .layoutDirection = CLAY_LEFT_TO_RIGHT,
                             .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
-                            .padding = { 0, 0, 0, 8 },
-                            .childGap = 2
-                        },
-                        .clip = { .vertical = true, .horizontal = true, .childOffset = { 0.0f, -st->console_scroll_y } }
-                    }) {
-                        for (int i = 0; i < st->log_count; ++i) {
-                            CLAY_TEXT(c_str(st->logs[i]), CLAY_TEXT_CONFIG({
-                                .fontId = 2, .fontSize = 11,
-                                .textColor = c_col(console_line_color(st->logs[i], pal)),
-                                .wrapMode = CLAY_TEXT_WRAP_NONE
-                            }));
+                            .childGap = 4
                         }
+                    }) {
+                        CLAY(CLAY_ID("ZLConsoleScroll"), {
+                            .layout = {
+                                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
+                                .padding = { 0, 12, 0, 8 },
+                                .childGap = 2
+                            },
+                            .clip = { .vertical = true, .horizontal = true, .childOffset = { -st->console_scroll_x, -st->console_scroll_y } }
+                        }) {
+                            for (int i = 0; i < st->log_count; ++i) {
+                                CLAY(CLAY_IDI("ZLLogLine", (uint32_t)i), {
+                                    .layout = {
+                                        .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0) },
+                                        .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
+                                    }
+                                }) {
+                                    CLAY_TEXT(c_str(st->logs[i]), CLAY_TEXT_CONFIG({
+                                        .fontId = 2, .fontSize = 11,
+                                        .textColor = c_col(console_line_color(st->logs[i], pal)),
+                                        .wrapMode = CLAY_TEXT_WRAP_NONE
+                                    }));
+                                }
+                            }
+                        }
+                        render_vertical_scrollbar("ZLConSBTrack", "ZLConSBThumb",
+                                                  st->console_view_h, st->console_content_h, st->console_scroll_y, dark, st->scroll_drag_kind == 3);
                     }
-                    render_vertical_scrollbar("ZLConSBTrack", "ZLConSBThumb",
-                                              st->console_view_h, st->console_content_h, st->console_scroll_y, dark);
+                    if (need_hsb) {
+                        render_horizontal_scrollbar("ZLConHSBTrack", "ZLConHSBThumb",
+                                                    st->console_view_w, st->console_content_w, st->console_scroll_x, dark, st->scroll_drag_kind == 4);
+                    }
                 }
             }
         }

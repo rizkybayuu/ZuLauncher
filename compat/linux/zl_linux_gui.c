@@ -1261,12 +1261,15 @@ int main(int argc, char **argv) {
 
     if (cli_screenshot && cli_screenshot[0]) {
         const ZlThemePalette *pal = zl_ui_palette(g_ui.cfg.theme);
-        float cr = (float)((pal->workspace_bg >> 24) & 0xFFu) / 255.0f;
-        float cg = (float)((pal->workspace_bg >> 16) & 0xFFu) / 255.0f;
-        float cb = (float)((pal->workspace_bg >>  8) & 0xFFu) / 255.0f;
         int sw = 780, sh = 756;
         bool shot_modal = zl_ui_get_modal_spec(&g_ui, NULL, NULL, 0, &sw, &sh);
-        if (shot_modal) {
+        uint32_t bg_hex = shot_modal ? pal->bar_bg : pal->workspace_bg;
+        float cr = (float)((bg_hex >> 24) & 0xFFu) / 255.0f;
+        float cg = (float)((bg_hex >> 16) & 0xFFu) / 255.0f;
+        float cb = (float)((bg_hex >>  8) & 0xFFu) / 255.0f;
+        if (shot_modal && g_modal_clay_ctx) {
+            Clay_SetCurrentContext(g_modal_clay_ctx);
+            sh = zl_ui_measure_modal_height(&g_ui, sw, 680);
             SDL_SetWindowMinimumSize(g_win, sw, sh);
             SDL_SetWindowSize(g_win, sw, sh);
             int dw = sw, dh = sh;
@@ -1559,6 +1562,13 @@ int main(int argc, char **argv) {
             g_dirty = 1;
         } else if (want_modal && (!g_modal_win || spec_kind != g_modal_kind || strcmp(spec_title, g_modal_title) != 0)) {
             if (g_modal_win) destroy_modal_window();
+            int exact_h = spec_h;
+            if (g_modal_clay_ctx) {
+                Clay_SetCurrentContext(g_modal_clay_ctx);
+                exact_h = zl_ui_measure_modal_height(&g_ui, spec_w, 680);
+                if (g_main_clay_ctx) Clay_SetCurrentContext(g_main_clay_ctx);
+            }
+            spec_h = exact_h;
             int px = 0, py = 0, pw = 780, ph = 756;
             SDL_GetWindowPosition(g_win, &px, &py);
             SDL_GetWindowSize(g_win, &pw, &ph);
@@ -1617,9 +1627,13 @@ int main(int argc, char **argv) {
             }
 
             if (g_modal_win && zl_ui_get_modal_spec(&g_ui, NULL, NULL, 0, NULL, NULL) && g_modal_clay_ctx) {
+                float mr = (float)((pal->bar_bg >> 24) & 0xFFu) / 255.0f;
+                float mg = (float)((pal->bar_bg >> 16) & 0xFFu) / 255.0f;
+                float mb = (float)((pal->bar_bg >>  8) & 0xFFu) / 255.0f;
+                int mh_now = g_modal_h;
                 Clay_SetCurrentContext(g_modal_clay_ctx);
                 zc_clay_gles_set_sdl_window(g_modal_win);
-                if (zc_clay_gles_begin_frame(cr, cg, cb)) {
+                if (zc_clay_gles_begin_frame(mr, mg, mb)) {
                     float mlw = zc_clay_gles_logical_w();
                     float mlh = zc_clay_gles_logical_h();
                     Clay_SetLayoutDimensions((Clay_Dimensions){ mlw, mlh });
@@ -1633,8 +1647,21 @@ int main(int argc, char **argv) {
                     Clay_BeginLayout();
                     zl_ui_build_modal_clay_tree(&g_ui, mlw, mlh, modal_mx, modal_my, clicked_modal, wheel_dy);
                     Clay_RenderCommandArray mcmds = Clay_EndLayout(dt);
+                    Clay_ElementData card_ed = Clay_GetElementData(CLAY_ID("ZLModalCard"));
+                    if (card_ed.found && card_ed.boundingBox.height > 80.0f) {
+                        int fit_h = (int)(card_ed.boundingBox.height + 2.5f);
+                        if (fit_h < 150) fit_h = 150;
+                        if (fit_h > 680) fit_h = 680;
+                        mh_now = fit_h;
+                    }
                     zc_clay_gles_render_commands(mcmds);
                     zc_clay_gles_end_frame();
+                }
+                if (mh_now > 0 && abs(mh_now - g_modal_h) > 6) {
+                    g_modal_h = mh_now;
+                    SDL_SetWindowSize(g_modal_win, g_modal_w, g_modal_h);
+                    center_modal_on_parent(g_modal_win, g_win, g_modal_w, g_modal_h);
+                    g_modal_warmup_frames = 1;
                 }
                 g_modal_dirty = 0;
                 if (g_modal_warmup_frames > 0) g_modal_warmup_frames--;

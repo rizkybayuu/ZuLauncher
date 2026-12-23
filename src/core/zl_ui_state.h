@@ -174,6 +174,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
 
 /* Desktop native-window modal specification & Clay tree (used by Linux/Win32 separate modal window). */
 bool zl_ui_get_modal_spec(const ZlUiState *st, int *out_kind, char *out_title, size_t title_cap, int *out_w, int *out_h);
+int  zl_ui_measure_modal_height(ZlUiState *st, int modal_w, int max_h);
 void zl_ui_build_modal_clay_tree(ZlUiState *st, float modal_w, float modal_h, float pointer_x, float pointer_y, bool pointer_down, float wheel_delta);
 
 /* Format all console log lines into out_buf (separated by \n) for Copy button. */

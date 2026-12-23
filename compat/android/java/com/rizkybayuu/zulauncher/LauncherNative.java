@@ -17,6 +17,8 @@ public final class LauncherNative {
             float[] gw, float[] gh, float[] ascents, float[] lineHs,
             byte[] alphaPixels);
 
+    public static native void nativeUploadAppIcon(int w, int h, byte[] rgba);
+
     public static native void nativeSurfaceCreated(Surface surface);
     public static native void nativeSurfaceChanged(int width, int height, float density);
     public static native void nativeSurfaceDestroyed();

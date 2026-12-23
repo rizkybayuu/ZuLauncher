@@ -567,6 +567,21 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeUploadFontAtlas(
 }
 
 JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeUploadAppIcon(
+    JNIEnv *env, jclass cls, jint w, jint h, jbyteArray j_rgba) {
+    (void)cls;
+    if (!j_rgba || w <= 0 || h <= 0) return;
+    jsize len = (*env)->GetArrayLength(env, j_rgba);
+    if (len < (jsize)((int64_t)w * (int64_t)h * 4)) return;
+    jbyte *px = (*env)->GetByteArrayElements(env, j_rgba, NULL);
+    if (px) {
+        zc_clay_gles_set_app_icon_rgba((const uint8_t *)px, (int)w, (int)h);
+        (*env)->ReleaseByteArrayElements(env, j_rgba, px, JNI_ABORT);
+        s_dirty = true;
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSurfaceCreated(
     JNIEnv *env, jclass cls, jobject surface) {
     (void)cls;

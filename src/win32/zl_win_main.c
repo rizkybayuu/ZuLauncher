@@ -208,8 +208,9 @@ static void render_clay_to_dib(int w, int h, bool pointer_down_state, bool is_mo
     Clay_RenderCommandArray cmds = Clay_EndLayout(0.016f);
 
     const ZlThemePalette *pal = zl_ui_palette(g_app.ui.cfg.theme);
+    uint32_t bg_hex = is_modal ? pal->bar_bg : pal->workspace_bg;
     RECT full_rc = { 0, 0, w, h };
-    HBRUSH bg_br = CreateSolidBrush(RGB((pal->workspace_bg >> 24) & 0xFF, (pal->workspace_bg >> 16) & 0xFF, (pal->workspace_bg >> 8) & 0xFF));
+    HBRUSH bg_br = CreateSolidBrush(RGB((bg_hex >> 24) & 0xFF, (bg_hex >> 16) & 0xFF, (bg_hex >> 8) & 0xFF));
     FillRect(g_app.mem_dc, &full_rc, bg_br);
     DeleteObject(bg_br);
 
@@ -750,6 +751,12 @@ static void sync_modal_window_win32(HWND main_hwnd) {
         HWND old_mh = g_app.modal_hwnd;
         g_app.modal_hwnd = NULL;
         DestroyWindow(old_mh);
+    }
+    if (g_app.modal_clay_ctx) {
+        Clay_Context *prev_ctx = Clay_GetCurrentContext();
+        Clay_SetCurrentContext(g_app.modal_clay_ctx);
+        sh = zl_ui_measure_modal_height(&g_app.ui, sw, 680);
+        if (prev_ctx) Clay_SetCurrentContext(prev_ctx);
     }
     RECT wr = { 0, 0, sw, sh };
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;

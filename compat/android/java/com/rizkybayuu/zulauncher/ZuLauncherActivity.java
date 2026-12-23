@@ -12,6 +12,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -91,6 +92,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         LauncherNative.nativeInit(this, initDir, getFilesDir().getAbsolutePath(), hasStoragePerm());
         syncSystemTheme();
         bakeAndUploadFontAtlas();
+        uploadAppIcon();
 
         final FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF16181C);
@@ -181,6 +183,32 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
     private void syncSystemTheme() {
         int night = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         LauncherNative.nativeSetTheme((night == Configuration.UI_MODE_NIGHT_NO) ? 1 : 0);
+    }
+
+    private void uploadAppIcon() {
+        Bitmap bmp = null;
+        try {
+            bmp = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+            if (bmp == null) return;
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            if (w <= 0 || h <= 0) return;
+            int[] argb = new int[w * h];
+            bmp.getPixels(argb, 0, w, 0, 0, w, h);
+            byte[] rgba = new byte[w * h * 4];
+            for (int i = 0; i < argb.length; ++i) {
+                int c = argb[i];
+                int o = i * 4;
+                rgba[o]     = (byte)((c >> 16) & 0xFF);
+                rgba[o + 1] = (byte)((c >> 8) & 0xFF);
+                rgba[o + 2] = (byte)(c & 0xFF);
+                rgba[o + 3] = (byte)((c >> 24) & 0xFF);
+            }
+            LauncherNative.nativeUploadAppIcon(w, h, rgba);
+        } catch (Throwable ignored) {
+        } finally {
+            if (bmp != null) bmp.recycle();
+        }
     }
 
     private boolean hasStoragePerm() {

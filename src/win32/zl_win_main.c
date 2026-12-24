@@ -581,28 +581,30 @@ static void win_log_forward(const char *msg, void *ctx) {
 
 static bool win_spawn_and_wait(const char *exe_path, const char *params, const char *work_dir, DWORD *out_exit_code) {
     if (out_exit_code) *out_exit_code = 1;
-    SHELLEXECUTEINFOA sei;
-    memset(&sei, 0, sizeof(sei));
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
-    sei.lpVerb = "open";
-    sei.lpFile = exe_path;
-    sei.lpParameters = (params && params[0]) ? params : NULL;
-    sei.lpDirectory = (work_dir && work_dir[0]) ? work_dir : NULL;
-    sei.nShow = SW_SHOWNORMAL;
-    if (!ShellExecuteExA(&sei)) {
+    char cmd_line[ZL_PATH_MAX * 2 + 32];
+    if (params && params[0]) {
+        snprintf(cmd_line, sizeof(cmd_line), "\"%s\" %s", exe_path, params);
+    } else {
+        snprintf(cmd_line, sizeof(cmd_line), "\"%s\"", exe_path);
+    }
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNORMAL;
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessA(exe_path, cmd_line, NULL, NULL, FALSE, 0, NULL,
+                        (work_dir && work_dir[0]) ? work_dir : NULL, &si, &pi)) {
         return false;
     }
-    if (sei.hProcess) {
-        WaitForSingleObject(sei.hProcess, INFINITE);
-        DWORD code = 0;
-        if (GetExitCodeProcess(sei.hProcess, &code) && out_exit_code) {
-            *out_exit_code = code;
-        }
-        CloseHandle(sei.hProcess);
-    } else if (out_exit_code) {
-        *out_exit_code = 0;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 0;
+    if (GetExitCodeProcess(pi.hProcess, &code) && out_exit_code) {
+        *out_exit_code = code;
     }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
     return true;
 }
 
@@ -1056,14 +1058,19 @@ static void process_pending_ui_action(HWND hwnd) {
             if (g_app.ui.zupather.installed_bin_path[0]) {
                 char zp_dir[ZL_PATH_MAX];
                 zl_path_dirname(g_app.ui.zupather.installed_bin_path, zp_dir, sizeof(zp_dir));
-                SHELLEXECUTEINFOA sei;
-                memset(&sei, 0, sizeof(sei));
-                sei.cbSize = sizeof(sei);
-                sei.lpVerb = "open";
-                sei.lpFile = g_app.ui.zupather.installed_bin_path;
-                sei.lpDirectory = zp_dir;
-                sei.nShow = SW_SHOWNORMAL;
-                ShellExecuteExA(&sei);
+                char cmd_line[ZL_PATH_MAX + 8];
+                snprintf(cmd_line, sizeof(cmd_line), "\"%s\"", g_app.ui.zupather.installed_bin_path);
+                STARTUPINFOA si;
+                PROCESS_INFORMATION pi;
+                memset(&si, 0, sizeof(si));
+                si.cb = sizeof(si);
+                si.dwFlags = STARTF_USESHOWWINDOW;
+                si.wShowWindow = SW_SHOWNORMAL;
+                memset(&pi, 0, sizeof(pi));
+                if (CreateProcessA(g_app.ui.zupather.installed_bin_path, cmd_line, NULL, NULL, FALSE, 0, NULL, zp_dir, &si, &pi)) {
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                }
             }
             break;
         case ZL_ACTION_COPY_LOG: {

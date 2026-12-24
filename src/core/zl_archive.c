@@ -382,23 +382,23 @@ static bool win_find_tool(const char *exe_name, const char *prog_sub1, const cha
 }
 
 static bool win_exec_tool_wait(const char *exe_path, const char *params) {
-    SHELLEXECUTEINFOA sei;
-    memset(&sei, 0, sizeof(sei));
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
-    sei.lpVerb = "open";
-    sei.lpFile = exe_path;
-    sei.lpParameters = params;
-    sei.nShow = SW_SHOWMINNOACTIVE;
-    if (!ShellExecuteExA(&sei)) return false;
-    DWORD code = 1;
-    if (sei.hProcess) {
-        WaitForSingleObject(sei.hProcess, INFINITE);
-        GetExitCodeProcess(sei.hProcess, &code);
-        CloseHandle(sei.hProcess);
-    } else {
-        code = 0;
+    char cmd_line[ZL_PATH_MAX * 3 + 96];
+    snprintf(cmd_line, sizeof(cmd_line), "\"%s\" %s", exe_path, params ? params : "");
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWMINNOACTIVE;
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessA(exe_path, cmd_line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        return false;
     }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
     return code == 0;
 }
 #endif

@@ -808,17 +808,21 @@ bool zl_apply_launcher_self_update(
         return false;
     }
 
-    SHELLEXECUTEINFOA sei;
-    memset(&sei, 0, sizeof(sei));
-    sei.cbSize = sizeof(sei);
-    sei.lpVerb = "open";
-    sei.lpFile = self_path;
-    sei.lpDirectory = parent;
-    sei.nShow = SW_SHOWNORMAL;
-    if (!ShellExecuteExA(&sei)) {
+    char cmd_line[ZL_PATH_MAX + 8];
+    snprintf(cmd_line, sizeof(cmd_line), "\"%s\"", self_path);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNORMAL;
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessA(self_path, cmd_line, NULL, NULL, FALSE, 0, NULL, parent, &si, &pi)) {
         MoveFileExA(old_bak, self_path, MOVEFILE_REPLACE_EXISTING);
         return false;
     }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
     if (out_should_exit) *out_should_exit = true;
     return true;
 #else

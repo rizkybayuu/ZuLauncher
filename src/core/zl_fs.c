@@ -8,6 +8,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <direct.h>
+#include <io.h>
+#include <sys/stat.h>
 #else
 #include <dirent.h>
 #include <errno.h>
@@ -141,8 +144,8 @@ bool zl_path_is_safe_rel(const char *rel) {
 bool zl_dir_exists(const char *path) {
     if (!path || !path[0]) return false;
 #ifdef _WIN32
-    DWORD a = GetFileAttributesA(path);
-    return (a != INVALID_FILE_ATTRIBUTES) && (a & FILE_ATTRIBUTE_DIRECTORY);
+    struct _stat64 st;
+    return _stat64(path, &st) == 0 && (st.st_mode & _S_IFDIR) != 0;
 #else
     struct stat st;
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
@@ -152,8 +155,8 @@ bool zl_dir_exists(const char *path) {
 bool zl_file_exists(const char *path) {
     if (!path || !path[0]) return false;
 #ifdef _WIN32
-    DWORD a = GetFileAttributesA(path);
-    return (a != INVALID_FILE_ATTRIBUTES) && !(a & FILE_ATTRIBUTE_DIRECTORY);
+    struct _stat64 st;
+    return _stat64(path, &st) == 0 && (st.st_mode & _S_IFREG) != 0;
 #else
     struct stat st;
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
@@ -163,16 +166,10 @@ bool zl_file_exists(const char *path) {
 bool zl_get_file_info(const char *path, uint64_t *out_size, uint64_t *out_mtime) {
     if (!path || !path[0]) return false;
 #ifdef _WIN32
-    WIN32_FILE_ATTRIBUTE_DATA fad;
-    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &fad)) return false;
-    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
-    if (out_size) {
-        *out_size = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
-    }
-    if (out_mtime) {
-        *out_mtime = ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) |
-                     (uint64_t)fad.ftLastWriteTime.dwLowDateTime;
-    }
+    struct _stat64 st;
+    if (_stat64(path, &st) != 0 || (st.st_mode & _S_IFREG) == 0) return false;
+    if (out_size) *out_size = (uint64_t)st.st_size;
+    if (out_mtime) *out_mtime = (uint64_t)st.st_mtime;
     return true;
 #else
     struct stat st;
@@ -266,7 +263,7 @@ bool zl_mkdir_p(const char *dir) {
             char c = *p;
             *p = '\0';
 #ifdef _WIN32
-            CreateDirectoryA(tmp, NULL);
+            _mkdir(tmp);
 #else
             mkdir(tmp, 0755);
 #endif
@@ -274,7 +271,7 @@ bool zl_mkdir_p(const char *dir) {
         }
     }
 #ifdef _WIN32
-    CreateDirectoryA(tmp, NULL);
+    _mkdir(tmp);
 #else
     mkdir(tmp, 0755);
 #endif
@@ -285,8 +282,8 @@ bool zl_remove_file(const char *path) {
     if (!path || !path[0]) return false;
     if (!zl_file_exists(path)) return true;
 #ifdef _WIN32
-    SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL);
-    return DeleteFileA(path) != 0;
+    _chmod(path, _S_IREAD | _S_IWRITE);
+    return _unlink(path) == 0;
 #else
     return unlink(path) == 0;
 #endif
@@ -433,14 +430,14 @@ bool zl_rm_tree(const char *path) {
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                 zl_rm_tree(sub);
             } else {
-                SetFileAttributesA(sub, FILE_ATTRIBUTE_NORMAL);
-                DeleteFileA(sub);
+                _chmod(sub, _S_IREAD | _S_IWRITE);
+                _unlink(sub);
             }
         } while (FindNextFileA(h, &fd));
         FindClose(h);
     }
-    SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL);
-    return RemoveDirectoryA(path) != 0;
+    _chmod(path, _S_IREAD | _S_IWRITE);
+    return _rmdir(path) == 0;
 #else
     DIR *d = opendir(path);
     if (d) {

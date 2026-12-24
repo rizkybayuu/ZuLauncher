@@ -35,6 +35,11 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/), certifi
 | **Linux** (`x86_64`) | `ZuLauncher.AppImage`, `SHA256SUMS.txt` | **SHA-256**, **GPG2** (`.asc`), keyless **Sigstore `cosign`** (`.sigstore.json`) | `sha256sum -c SHA256SUMS.txt`<br>`gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt` |
 | **Android** (`arm64-v8a` + `x86_64`) | `ZuLauncher.apk` (`com.rizkybayuu.zulauncher`) | **APK Signature Scheme v2 + v3** (`v1` JAR disabled) | **Signer DN:** `CN=Rizky Bayuu, OU=ZuCompleluxe, O=ZuCompleluxe, C=ID`<br>**SHA-256:** `2B:00:87:AF:6A:84:59:F2:CE:94:DB:34:8B:87:3E:05:BA:10:B5:E6:AE:AD:B2:CB:5F:A9:57:D3:61:85:41:73`<br>`apksigner verify --print-certs ZuLauncher.apk` |
 
+## Documentation
+
+- [Mod & Patch Packaging Guide](docs/mod_and_patch_packaging_guide.md) — standard `.zip` / archive and folder structure, auto-detection & 1-level probing rules, `partner.xml` handling, layer precedence, and `extras/catalog.json` schema.
+- [Security & Code Signing Policy](SECURITY.md) — SignPath Foundation policy, privacy statement, and verification details.
+
 ## Related Projects
 
 - [ZuCompleluxe](https://rizkybayuu.github.io/projects/ZuCompleluxe)

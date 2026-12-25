@@ -157,11 +157,12 @@ if [ -f "$FW_DIR/libSDL2-2.0.0.dylib" ] && strings "$FW_DIR/libSDL2-2.0.0.dylib"
         /opt/local/lib/libSDL3.0.dylib; do
         [ -n "$sdl3" ] || continue
         if [ -f "$sdl3" ] && [ ! -f "$FW_DIR/libSDL3.0.dylib" ]; then
-            echo "[BUNDLE] Detected sdl2-compat; bundling $sdl3"
+            echo "[BUNDLE] Detected sdl2-compat; bundling $sdl3 (plus libSDL3.dylib symlink)"
             cp -f "$sdl3" "$FW_DIR/libSDL3.0.dylib"
             chmod 0755 "$FW_DIR/libSDL3.0.dylib"
             install_name_tool -id "@executable_path/../Frameworks/libSDL3.0.dylib" "$FW_DIR/libSDL3.0.dylib" || true
             bundle_deps "$FW_DIR/libSDL3.0.dylib"
+            ln -sf "libSDL3.0.dylib" "$FW_DIR/libSDL3.dylib"
             break
         fi
     done

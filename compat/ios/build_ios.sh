@@ -103,7 +103,9 @@ build_static_deps() {
     fi
 
     if [ ! -f "$DEPS_DIR/lib/libwebp.a" ]; then
-        echo "[DEPS] Building libwebp static ($TARGET_MODE/$IOS_ARCH)..."
+        local webp_simd="OFF"
+        [ "$IOS_ARCH" = "x86_64" ] && webp_simd="ON"
+        echo "[DEPS] Building libwebp static ($TARGET_MODE/$IOS_ARCH, SIMD=$webp_simd)..."
         curl -fsSL "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.4.0.tar.gz" -o "$work/webp.tar.gz"
         tar -xzf "$work/webp.tar.gz" -C "$work"
         cmake -S "$work/libwebp-1.4.0" -B "$work/b_webp" \
@@ -114,7 +116,7 @@ build_static_deps() {
             -DCMAKE_OSX_ARCHITECTURES="$IOS_ARCH" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$DEPS_DIR" \
-            -DBUILD_SHARED_LIBS=OFF -DWEBP_ENABLE_SIMD=OFF \
+            -DBUILD_SHARED_LIBS=OFF -DWEBP_ENABLE_SIMD="$webp_simd" \
             -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
             -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF \
             -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_EXTRAS=OFF -DWEBP_BUILD_LIBWEBPMUX=OFF

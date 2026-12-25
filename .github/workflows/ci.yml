@@ -104,6 +104,7 @@ jobs:
   build-macos:
     name: macOS - Cocoa/OpenGL App Bundle (arm64)
     runs-on: macos-26
+    timeout-minutes: 15
     needs: [build-windows-mingw]
     steps:
       - name: Checkout repository
@@ -133,10 +134,28 @@ jobs:
           done
           codesign --verify --deep --strict "$APP"
           echo "=== CLI smoke check ==="
-          RUN_HELP="$("$APP/Contents/MacOS/zulauncher-runner" --help 2>&1 || true)"
-          echo "$RUN_HELP" | head -n 10
-          echo "$RUN_HELP" | grep -qi "Native macOS"
-          ! echo "$RUN_HELP" | grep -qi "Native Linux"
+          "$APP/Contents/MacOS/zulauncher-runner" --help >/tmp/run_help.txt 2>&1 &
+          PID=$!
+          DONE=0
+          for i in $(seq 1 15); do
+            if ! kill -0 "$PID" 2>/dev/null; then
+              wait "$PID" || true
+              DONE=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$DONE" -ne 1 ]; then
+            echo "TIMEOUT: zulauncher-runner --help still running (pid=$PID); capturing sample..."
+            sample "$PID" 2 -file /tmp/hang_sample.txt 2>&1 || true
+            head -n 120 /tmp/hang_sample.txt 2>&1 || true
+            codesign -dvvv --entitlements :- "$APP/Contents/MacOS/zulauncher-runner" 2>&1 || true
+            kill -9 "$PID" 2>/dev/null || true
+            exit 124
+          fi
+          cat /tmp/run_help.txt | head -n 10
+          grep -qi "Native macOS" /tmp/run_help.txt
+          ! grep -qi "Native Linux" /tmp/run_help.txt
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
@@ -147,6 +166,7 @@ jobs:
   build-ios:
     name: iOS - UIKit/GLES2 IPA & Simulator (arm64)
     runs-on: macos-26
+    timeout-minutes: 25
     needs: [build-windows-mingw, build-macos]
     steps:
       - name: Checkout repository

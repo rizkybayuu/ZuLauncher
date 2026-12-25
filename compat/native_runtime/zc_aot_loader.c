@@ -414,11 +414,14 @@ static int load_raw_aot_bundle_file(const char *bundle_path, const char *pe_path
     void *code_mem = MAP_FAILED;
 #if defined(__APPLE__)
     int used_map_jit = 0;
+#if TARGET_OS_OSX
     code_mem = mmap(NULL, map_sz, PROT_READ | PROT_WRITE | PROT_EXEC,
                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
     if (code_mem != MAP_FAILED) {
         used_map_jit = 1;
-    } else {
+    } else
+#endif
+    {
         code_mem = mmap(NULL, map_sz, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     }
@@ -428,13 +431,13 @@ static int load_raw_aot_bundle_file(const char *bundle_path, const char *pe_path
         fclose(fp);
         return -12;
     }
-#if defined(__aarch64__)
+#if defined(__aarch64__) && TARGET_OS_OSX
     if (used_map_jit) {
         pthread_jit_write_protect_np(0);
     }
 #endif
     size_t got = fread(code_mem, 1u, hdr.code_size, fp);
-#if defined(__aarch64__)
+#if defined(__aarch64__) && TARGET_OS_OSX
     if (used_map_jit) {
         pthread_jit_write_protect_np(1);
     }

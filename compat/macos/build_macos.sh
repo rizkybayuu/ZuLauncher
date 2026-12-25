@@ -167,6 +167,13 @@ if [ -f "$FW_DIR/libSDL2-2.0.0.dylib" ] && strings "$FW_DIR/libSDL2-2.0.0.dylib"
     done
     if [ ! -f "$FW_DIR/libSDL3.0.dylib" ]; then
         echo "[WARN] sdl2-compat detected in libSDL2-2.0.0.dylib, but libSDL3.0.dylib was not found!" >&2
+    else
+        for b in "$MACOS_DIR"/zulauncher-*; do
+            [ -f "$b" ] || continue
+            install_name_tool -add_rpath "@executable_path/../Frameworks" "$b" 2>/dev/null || true
+        done
+        install_name_tool -add_rpath "@loader_path" "$FW_DIR/libSDL2-2.0.0.dylib" 2>/dev/null || true
+        install_name_tool -add_rpath "@executable_path/../Frameworks" "$FW_DIR/libSDL2-2.0.0.dylib" 2>/dev/null || true
     fi
 fi
 

@@ -146,10 +146,12 @@ jobs:
             sleep 1
           done
           if [ "$DONE" -ne 1 ]; then
-            echo "TIMEOUT: zulauncher-runner --help still running (pid=$PID); capturing sample..."
+            echo "TIMEOUT: zulauncher-runner --help still running (pid=$PID); capturing output & sample..."
+            cat /tmp/run_help.txt 2>&1 || true
+            echo "=== sdl2-compat strings ==="
+            strings "$APP/Contents/Frameworks/libSDL2-2.0.0.dylib" 2>/dev/null | grep -iE 'sdl3|dynamic_api|could not|failed to load' | head -n 25 || true
             sample "$PID" 2 -file /tmp/hang_sample.txt 2>&1 || true
-            head -n 120 /tmp/hang_sample.txt 2>&1 || true
-            codesign -dvvv --entitlements :- "$APP/Contents/MacOS/zulauncher-runner" 2>&1 || true
+            head -n 80 /tmp/hang_sample.txt 2>&1 || true
             kill -9 "$PID" 2>/dev/null || true
             exit 124
           fi

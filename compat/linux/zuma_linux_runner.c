@@ -1305,21 +1305,21 @@ int main(int argc, char **argv) {
             for (int k = 0; k < 8; ++k) snprintf(hex16 + k * 2, 3, "%02x", sha_m[k]);
             char aot_bundle[1152];
 #if defined(__aarch64__)
-            snprintf(aot_bundle, sizeof(aot_bundle), "%s/zuma_arm64_%s.zcaot", g_aot_dir, hex16);
-            int aot_arch = ZC_AOT_ARCH_ARM64;
+            snprintf(aot_bundle, sizeof(aot_bundle), "%s/zuma_arm64-v8a_%s.zcaot", g_aot_dir, hex16);
+            uint32_t aot_arch = ZC_AOT_ARCH_ARM64;
 #else
             snprintf(aot_bundle, sizeof(aot_bundle), "%s/zuma_x86_64_%s.zcaot", g_aot_dir, hex16);
-            int aot_arch = ZC_AOT_ARCH_X86_64;
+            uint32_t aot_arch = ZC_AOT_ARCH_X86_64;
 #endif
             if (access(aot_bundle, R_OK) != 0) {
                 ZcAotCompileStats st = {0};
                 char err[256] = {0};
                 mkdir_p_local(g_aot_dir);
-                ZC_LOGI(TAG, "Compiling AOT .zcaot bundle %s from %s ...", aot_bundle, exe_path);
-                if (zc_aot_compile_pe_to_raw_bundle(exe_path, aot_arch, aot_bundle, &st, err, sizeof(err)) == 0) {
-                    ZC_LOGI(TAG, "AOT .zcaot ready: %u blocks, %u insns in %u ms", st.block_count, st.insn_count, st.elapsed_ms);
+                ZC_LOGI(TAG, "Compiling macOS AOT bundle %s from %s ...", aot_bundle, exe_path);
+                if (zc_aot_compile_pe_to_bundle(exe_path, aot_arch, aot_bundle, &st, err, sizeof(err)) == 0) {
+                    ZC_LOGI(TAG, "macOS AOT bundle ready: %u blocks, %u insns in %u ms", st.block_count, st.insn_count, st.elapsed_ms);
                 } else {
-                    ZC_LOGW(TAG, "AOT .zcaot compile failed (%s)", err[0] ? err : "unknown");
+                    ZC_LOGW(TAG, "macOS AOT compilation skipped/failed (%s) — interpreter fallback active", err[0] ? err : "unknown");
                 }
             }
         }

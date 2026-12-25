@@ -39,22 +39,22 @@ ZuLauncher keeps your root Zuma Deluxe installation (`./`) 100% clean Vanilla wh
 
 ## Code Signing Policy & Verification
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Full policy, privacy statement, team roles, and security reporting details are documented in [SECURITY.md](SECURITY.md).
+Windows Authenticode signing via [SignPath Foundation](https://signpath.org/) (powered by [SignPath.io](https://about.signpath.io/)) is **planned / pending re-application and is NOT yet active** (deferred until broader public community adoption). Current releases rely on **`SHA256SUMS.txt`**, **GPG2 detached signatures (`.asc`, `KEYS.asc`)**, **Sigstore `cosign`** (Linux), **APK v2+v3** (Android), **ad-hoc `codesign`** (macOS), and **unsigned `.ipa`** (iOS). Full policy, privacy statement, team roles, and security reporting details are documented in [SECURITY.md](SECURITY.md).
 
 | Platform | Artifact / Package ID | Signature Authority & Scheme | Verification |
 | :--- | :--- | :--- | :--- |
-| **Windows** (`x86`, WinXP SP3+) | `ZuLauncher.exe` | **SignPath Foundation** HSM Authenticode (CI/CD) | `Get-AuthenticodeSignature .\ZuLauncher.exe` |
+| **Windows** (`x86`, WinXP SP3+) | `ZuLauncher.exe` | **SHA-256 + GPG2 (`.asc`)** *[Active]*; **SignPath Foundation** HSM Authenticode *[Planned / Pending Re-Application]* | `sha256sum -c SHA256SUMS.txt`<br>`gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt` *(and `Get-AuthenticodeSignature .\ZuLauncher.exe` once SignPath is active)* |
 | **Linux** (`x86_64`) | `ZuLauncher.AppImage`, `SHA256SUMS.txt` | **SHA-256**, **GPG2** (`.asc`), keyless **Sigstore `cosign`** (`.sigstore.json`) | `sha256sum -c SHA256SUMS.txt`<br>`gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt` |
 | **Android** (`arm64-v8a` + `x86_64`) | `ZuLauncher.apk` (`com.rizkybayuu.zulauncher`) | **APK Signature Scheme v2 + v3** (`v1` JAR disabled) | **Signer DN:** `CN=Rizky Bayuu, OU=ZuCompleluxe, O=ZuCompleluxe, C=ID`<br>**SHA-256:** `2B:00:87:AF:6A:84:59:F2:CE:94:DB:34:8B:87:3E:05:BA:10:B5:E6:AE:AD:B2:CB:5F:A9:57:D3:61:85:41:73`<br>`apksigner verify --print-certs ZuLauncher.apk` |
-| **macOS** (`arm64` / `x86_64`) | `ZuLauncher.app` (`com.rizkybayuu.zulauncher`) | Ad-hoc / self-signed (`Entitlements.plist`) | `codesign --verify --deep --strict ZuLauncher.app` |
-| **iOS & iPadOS** (`arm64`) | `ZuLauncher-v0.2-ios-arm64-64bit.ipa` | Unsigned sideloadable `.ipa` (signed at install by AltStore / SideStore / Sideloadly / Xcode) | `unzip -l ZuLauncher-v0.2-ios-arm64-64bit.ipa` |
+| **macOS** (`arm64` / `x86_64`) | `ZuLauncher.app` (`com.rizkybayuu.zulauncher`) | Ad-hoc / self-signed (`Entitlements.plist`) + **SHA-256 / GPG2 (`.asc`)** | `codesign --verify --deep --strict ZuLauncher.app` |
+| **iOS & iPadOS** (`arm64`) | `ZuLauncher-v0.2-ios-arm64-64bit.ipa` | Unsigned sideloadable `.ipa` + **SHA-256 / GPG2 (`.asc`)** (signed at install by AltStore / SideStore / Sideloadly / Xcode) | `unzip -l ZuLauncher-v0.2-ios-arm64-64bit.ipa` |
 
 ## Documentation
 
 - [Mod & Patch Packaging Guide](docs/mod_and_patch_packaging_guide.md) — standard `.zip` / archive and folder structure, auto-detection & 1-level probing rules, `partner.xml` handling, layer precedence, and `extras/catalog.json` schema.
 - [macOS Native Shell](compat/macos/README.md) — macOS `10.14`–`26` build instructions, Cocoa bridge, and bundled Frameworks architecture.
 - [iOS & iPadOS Native App](compat/ios/README.md) — iOS/iPadOS `13.0`–`26` build instructions, sideloading, and unified runner stack.
-- [Security & Code Signing Policy](SECURITY.md) — SignPath Foundation policy, privacy statement, and verification details.
+- [Security & Code Signing Policy](SECURITY.md) — Code signing status (including planned SignPath Foundation), privacy statement, and verification details.
 
 ## Related Projects
 

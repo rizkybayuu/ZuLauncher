@@ -89,6 +89,7 @@ build_static_deps() {
         curl -fsSL "https://download.savannah.gnu.org/releases/freetype/freetype-2.13.2.tar.gz" -o "$work/ft.tar.gz"
         tar -xzf "$work/ft.tar.gz" -C "$work"
         cmake -S "$work/freetype-2.13.2" -B "$work/b_ft" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_SYSTEM_PROCESSOR="$IOS_ARCH" \
             -DCMAKE_OSX_SYSROOT="$SYSROOT" \
@@ -106,6 +107,7 @@ build_static_deps() {
         curl -fsSL "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.4.0.tar.gz" -o "$work/webp.tar.gz"
         tar -xzf "$work/webp.tar.gz" -C "$work"
         cmake -S "$work/libwebp-1.4.0" -B "$work/b_webp" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_SYSTEM_PROCESSOR="$IOS_ARCH" \
             -DCMAKE_OSX_SYSROOT="$SYSROOT" \

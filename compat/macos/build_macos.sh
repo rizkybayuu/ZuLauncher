@@ -140,6 +140,36 @@ for b in "$MACOS_DIR"/zulauncher-*; do
     bundle_deps "$b"
 done
 
+# Homebrew's sdl2 package is now sdl2-compat, which dlopen()s libSDL3.0.dylib inside dllinit().
+# otool -L does not list dlopen() targets, so bundle libSDL3.0.dylib explicitly next to libSDL2.
+if [ -f "$FW_DIR/libSDL2-2.0.0.dylib" ] && strings "$FW_DIR/libSDL2-2.0.0.dylib" 2>/dev/null | grep -q "libSDL3"; then
+    SDL3_PREFIX=""
+    if command -v brew >/dev/null 2>&1; then
+        SDL3_PREFIX="$(brew --prefix sdl3 2>/dev/null || true)"
+    fi
+    for sdl3 in \
+        "${ZC_MACOS_DEPS_DIR:+$ZC_MACOS_DEPS_DIR/lib/libSDL3.0.dylib}" \
+        "${SDL3_PREFIX:+$SDL3_PREFIX/lib/libSDL3.0.dylib}" \
+        /opt/homebrew/opt/sdl3/lib/libSDL3.0.dylib \
+        /usr/local/opt/sdl3/lib/libSDL3.0.dylib \
+        /opt/homebrew/lib/libSDL3.0.dylib \
+        /usr/local/lib/libSDL3.0.dylib \
+        /opt/local/lib/libSDL3.0.dylib; do
+        [ -n "$sdl3" ] || continue
+        if [ -f "$sdl3" ] && [ ! -f "$FW_DIR/libSDL3.0.dylib" ]; then
+            echo "[BUNDLE] Detected sdl2-compat; bundling $sdl3"
+            cp -f "$sdl3" "$FW_DIR/libSDL3.0.dylib"
+            chmod 0755 "$FW_DIR/libSDL3.0.dylib"
+            install_name_tool -id "@executable_path/../Frameworks/libSDL3.0.dylib" "$FW_DIR/libSDL3.0.dylib" || true
+            bundle_deps "$FW_DIR/libSDL3.0.dylib"
+            break
+        fi
+    done
+    if [ ! -f "$FW_DIR/libSDL3.0.dylib" ]; then
+        echo "[WARN] sdl2-compat detected in libSDL2-2.0.0.dylib, but libSDL3.0.dylib was not found!" >&2
+    fi
+fi
+
 if command -v codesign >/dev/null 2>&1; then
     for dylib in "$FW_DIR"/*.dylib; do
         [ -f "$dylib" ] || continue

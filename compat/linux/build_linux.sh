@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-VERSION="v0.1"
+VERSION="v0.2"
 BUILD_BASE="${ZL_LINUX_WORK_DIR:-/tmp/zl_linux_build}"
 DIST_DIR="$REPO_ROOT/builds_${VERSION}"
 

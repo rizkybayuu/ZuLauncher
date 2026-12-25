@@ -1,0 +1,131 @@
+#import "zl_macos_bridge.h"
+
+#import <AppKit/AppKit.h>
+#import <Foundation/Foundation.h>
+#include <stdio.h>
+#include <string.h>
+
+static int zl_run_open_panel(bool is_folder, const char *start_dir, const char *title,
+                             char *out_path, size_t out_sz) {
+    if (!out_path || out_sz == 0) return -1;
+    out_path[0] = '\0';
+
+    @autoreleasepool {
+        __block int result = -1;
+        __block NSString *selectedPath = nil;
+        NSString *startStr = (start_dir && start_dir[0]) ? [NSString stringWithUTF8String:start_dir] : nil;
+        NSString *titleStr = (title && title[0]) ? [NSString stringWithUTF8String:title] : (is_folder ? @"Select Folder" : @"Select File");
+
+        void (^runPanel)(void) = ^{
+            @autoreleasepool {
+                NSOpenPanel *panel = [NSOpenPanel openPanel];
+                [panel setCanChooseDirectories:(is_folder ? YES : NO)];
+                [panel setCanChooseFiles:(is_folder ? NO : YES)];
+                [panel setAllowsMultipleSelection:NO];
+                [panel setCanCreateDirectories:(is_folder ? YES : NO)];
+                [panel setTitle:titleStr];
+                [panel setMessage:titleStr];
+                if (startStr.length > 0) {
+                    [panel setDirectoryURL:[NSURL fileURLWithPath:startStr isDirectory:YES]];
+                }
+                [NSApp activateIgnoringOtherApps:YES];
+                NSModalResponse resp = [panel runModal];
+                if (resp == NSModalResponseOK && panel.URL != nil) {
+                    selectedPath = [panel.URL.path copy];
+                    result = 1;
+                } else {
+                    result = 0;
+                }
+            }
+        };
+
+        if ([NSThread isMainThread]) {
+            runPanel();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), runPanel);
+        }
+
+        if (result == 1 && selectedPath.length > 0) {
+            const char *utf8 = [selectedPath UTF8String];
+            if (utf8 && utf8[0]) {
+                snprintf(out_path, out_sz, "%s", utf8);
+                return 1;
+            }
+            return -1;
+        }
+        return result;
+    }
+}
+
+int zl_macos_pick_folder(const char *start_dir, const char *title, char *out_path, size_t out_sz) {
+    return zl_run_open_panel(true, start_dir, title, out_path, out_sz);
+}
+
+int zl_macos_pick_file(const char *start_dir, const char *title, char *out_path, size_t out_sz) {
+    return zl_run_open_panel(false, start_dir, title, out_path, out_sz);
+}
+
+void zl_macos_open_url(const char *url) {
+    if (!url || !url[0]) return;
+    if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0) return;
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:url];
+        if (!s) return;
+        NSURL *u = [NSURL URLWithString:s];
+        if (u) {
+            [[NSWorkspace sharedWorkspace] openURL:u];
+        }
+    }
+}
+
+bool zl_macos_is_dark_mode(void) {
+    @autoreleasepool {
+        NSString *style = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"];
+        if (style && [style caseInsensitiveCompare:@"Dark"] == NSOrderedSame) {
+            return true;
+        }
+        if (@available(macOS 10.14, *)) {
+            NSAppearance *appearance = [NSApp effectiveAppearance];
+            if (appearance) {
+                NSAppearanceName best = [appearance bestMatchFromAppearancesWithNames:@[
+                    NSAppearanceNameAqua,
+                    NSAppearanceNameDarkAqua
+                ]];
+                return [best isEqualToString:NSAppearanceNameDarkAqua];
+            }
+        }
+        return false;
+    }
+}
+
+bool zl_macos_get_resources_dir(char *out_dir, size_t out_sz) {
+    if (!out_dir || out_sz == 0) return false;
+    out_dir[0] = '\0';
+    @autoreleasepool {
+        NSString *res = [[NSBundle mainBundle] resourcePath];
+        if (res.length > 0) {
+            const char *utf8 = [res UTF8String];
+            if (utf8 && utf8[0]) {
+                snprintf(out_dir, out_sz, "%s", utf8);
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+bool zl_macos_get_app_bundle_path(char *out_dir, size_t out_sz) {
+    if (!out_dir || out_sz == 0) return false;
+    out_dir[0] = '\0';
+    @autoreleasepool {
+        NSString *bp = [[NSBundle mainBundle] bundlePath];
+        if (bp.length > 0 && [bp hasSuffix:@".app"]) {
+            const char *utf8 = [bp UTF8String];
+            if (utf8 && utf8[0]) {
+                snprintf(out_dir, out_sz, "%s", utf8);
+                return true;
+            }
+        }
+        return false;
+    }
+}

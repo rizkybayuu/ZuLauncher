@@ -2,6 +2,7 @@
 #include "zc_aot_loader.h"
 #include "zc_arm64_jit.h"
 #include "zc_x86_patch_exec.h"
+#include "../common/zc_edition_caps.h"
 #include "../common/zc_platform.h"
 #include "../common/zc_vfs.h"
 #include "zuma_abi.h"
@@ -3628,6 +3629,45 @@ static uint32_t sh_RemoveDirectoryA(ZcWin32Native *s, ZcCpu *c, const uint32_t *
     set_last_error(s, c, 3u);
     return 0u;
 }
+static uint32_t sh_MoveFileExA(ZcWin32Native *s, ZcCpu *c, const uint32_t *a, uint32_t r) {
+    (void)r;
+    char src_win[512], dst_win[512];
+    n_rd_cstr(s, a[0], src_win, sizeof(src_win));
+    if (!a[1]) {
+        set_last_error(s, c, 0u);
+        return 1u;
+    }
+    n_rd_cstr(s, a[1], dst_win, sizeof(dst_win));
+    uint32_t flags = a[2];
+    const char *src_rel = strip_win_drive_prefix(src_win);
+    const char *dst_rel = strip_win_drive_prefix(dst_win);
+    char src_abs[1024], dst_abs[1024];
+    if (!zc_vfs_resolve_file(s->game_root, src_rel, src_abs, sizeof(src_abs))) {
+        set_last_error(s, c, 2u);
+        return 0u;
+    }
+    int dst_exists = zc_vfs_resolve_file(s->game_root, dst_rel, dst_abs, sizeof(dst_abs));
+    if (dst_exists && !(flags & 0x1u)) {
+        set_last_error(s, c, 183u);
+        return 0u;
+    }
+    if (!dst_exists && !build_game_abs_path(s, dst_win, dst_abs, sizeof(dst_abs))) {
+        set_last_error(s, c, 3u);
+        return 0u;
+    }
+    ensure_parent_dirs(dst_abs);
+    if (rename(src_abs, dst_abs) == 0) {
+        zc_vfs_invalidate_cache();
+        set_last_error(s, c, 0u);
+        return 1u;
+    }
+    set_last_error(s, c, 5u);
+    return 0u;
+}
+static uint32_t sh_MoveFileA(ZcWin32Native *s, ZcCpu *c, const uint32_t *a, uint32_t r) {
+    uint32_t ex_args[3] = { a[0], a[1], 0u };
+    return sh_MoveFileExA(s, c, ex_args, r);
+}
 static uint32_t sh_CopyFileA(ZcWin32Native *s, ZcCpu *c, const uint32_t *a, uint32_t r) {
     (void)r;
     char src_win[512], dst_win[512];
@@ -4725,7 +4765,7 @@ void zc_win32_native_record_crash(ZcWin32Native *s, ZcCpu *c,
 #ifdef __ANDROID__
     const char *plat = "Android (Native ARM64/x86_64 Runner)";
 #else
-    const char *plat = "Linux (Native x86_64 Runner)";
+    const char *plat = ZC_PLATFORM_NAME " (Native " ZC_ARCH_NAME " Runner)";
 #endif
 
     size_t pos = 0;
@@ -7058,6 +7098,8 @@ static void register_known_apis(ZcWin32Native *s) {
     register_stub(s, "KERNEL32.DLL", "GetHandleInformation", 0, 2, sh_ReturnOne);
     register_stub(s, "KERNEL32.DLL", "GetFileAttributesExA", 0, 3, sh_GetFileAttributesExA);
     register_stub(s, "KERNEL32.DLL", "CopyFileA", 0, 3, sh_CopyFileA);
+    register_stub(s, "KERNEL32.DLL", "MoveFileA", 0, 2, sh_MoveFileA);
+    register_stub(s, "KERNEL32.DLL", "MoveFileExA", 0, 3, sh_MoveFileExA);
     register_stub(s, "KERNEL32.DLL", "CompareFileTime", 0, 2, sh_CompareFileTime);
     register_stub(s, "KERNEL32.DLL", "IsDBCSLeadByteEx", 0, 2, sh_ReturnZero);
     register_stub(s, "KERNEL32.DLL", "InitializeConditionVariable", 0, 1, sh_ReturnZero);

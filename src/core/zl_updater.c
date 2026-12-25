@@ -20,6 +20,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 static bool ci_contains_u(const char *hay, const char *needle) {
     if (!hay || !needle || !needle[0]) return false;
@@ -45,6 +48,10 @@ ZlTargetOs zl_current_target_os(void) {
     return ZL_TARGET_OS_WINDOWS;
 #elif defined(__ANDROID__)
     return ZL_TARGET_OS_ANDROID;
+#elif defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
+    return ZL_TARGET_OS_IOS;
+#elif defined(__APPLE__)
+    return ZL_TARGET_OS_MACOS;
 #else
     return ZL_TARGET_OS_LINUX;
 #endif
@@ -118,6 +125,8 @@ static int score_asset_name(
             if (ci_contains_u(name, "windows") && ci_ends_u(name, ".zip")) return 95;
             if (ci_ends_u(name, ".exe")) return 90;
             if (ci_contains_u(name, "linux") && (ci_ends_u(name, ".tar.gz") || ci_ends_u(name, ".appimage"))) return 75;
+            if (ci_contains_u(name, "macos") && (ci_ends_u(name, ".tar.gz") || ci_ends_u(name, ".zip"))) return 75;
+            if (ci_ends_u(name, ".ipa")) return 70;
             return -1;
         }
     }
@@ -129,6 +138,20 @@ static int score_asset_name(
     } else if (os_kind == ZL_TARGET_OS_ANDROID) {
         if (ci_ends_u(name, ".apk")) return 120;
         if (ci_contains_u(name, "android") && ci_ends_u(name, ".zip")) return 110;
+    } else if (os_kind == ZL_TARGET_OS_IOS) {
+        if (ci_ends_u(name, ".ipa")) return 125;
+        if (ci_contains_u(name, "ios") && ci_ends_u(name, ".zip")) return 105;
+    } else if (os_kind == ZL_TARGET_OS_MACOS) {
+        if (ci_contains_u(name, "macos") && (ci_ends_u(name, ".tar.gz") || ci_ends_u(name, ".zip"))) {
+            int sc = ci_ends_u(name, ".tar.gz") ? 120 : 110;
+            if (ci_contains_u(name, "universal")) sc += 4;
+#if defined(__aarch64__)
+            else if (ci_contains_u(name, "arm64")) sc += 6;
+#elif defined(__x86_64__)
+            else if (ci_contains_u(name, "x86_64")) sc += 6;
+#endif
+            return sc;
+        }
     } else {
         if (ci_contains_u(name, "linux") && ci_ends_u(name, ".tar.gz")) return 120;
         if (ci_ends_u(name, ".appimage")) return 110;
@@ -708,7 +731,19 @@ static bool has_pe_magic(const char *path, uint64_t min_size) {
     fclose(fp);
     return (nr == 2 && sz >= (long)min_size && hdr[0] == 'M' && hdr[1] == 'Z');
 }
-#elif !defined(__ANDROID__)
+#elif defined(__APPLE__) && (!defined(TARGET_OS_IOS) || !TARGET_OS_IOS)
+static bool has_macho_magic(const char *path, uint64_t min_size) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    uint32_t m = 0;
+    size_t nr = fread(&m, 1, 4, fp);
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fclose(fp);
+    return (nr == 4 && sz >= (long)min_size &&
+            (m == 0xFEEDFACFu || m == 0xCFFAEDFEu || m == 0xCAFEBABEu || m == 0xBEBAFECAu));
+}
+#elif !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS)
 static bool has_elf_magic(const char *path, uint64_t min_size) {
     FILE *fp = fopen(path, "rb");
     if (!fp) return false;
@@ -743,9 +778,13 @@ bool zl_apply_launcher_self_update(
     bool *out_should_exit
 ) {
     if (out_should_exit) *out_should_exit = false;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS)
     (void)rel; (void)auth; (void)http; (void)self_path;
+#ifdef __ANDROID__
     if (logger) logger("[INFO] On Android, open the release page to install the latest ZuLauncher.apk.", log_ctx);
+#else
+    if (logger) logger("[INFO] On iOS, open the release page to sideload the latest ZuLauncher.ipa.", log_ctx);
+#endif
     return false;
 #else
     if (!rel || !rel->browser_url[0] || !http || !self_path || !self_path[0]) return false;
@@ -823,6 +862,36 @@ bool zl_apply_launcher_self_update(
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    if (out_should_exit) *out_should_exit = true;
+    return true;
+#elif defined(__APPLE__)
+    (void)new_bin;
+    zl_path_join(ext_dir, sizeof(ext_dir), work, "ext");
+    if (!zl_archive_extract_to_dir(dl_path, ext_dir, NULL, 0)) {
+        zl_rm_tree(work);
+        return false;
+    }
+    char new_app[ZL_PATH_MAX] = { 0 };
+    snprintf(new_app, sizeof(new_app), "%s/ZuLauncher.app", ext_dir);
+    char check_bin[ZL_PATH_MAX];
+    snprintf(check_bin, sizeof(check_bin), "%s/Contents/MacOS/zulauncher-gui", new_app);
+    if (!has_macho_magic(check_bin, 262144u)) {
+        if (logger) logger("[ERROR] Downloaded ZuLauncher.app failed Mach-O integrity check.", log_ctx);
+        zl_rm_tree(work);
+        return false;
+    }
+    char target_app[ZL_PATH_MAX];
+    snprintf(target_app, sizeof(target_app), "%s", self_path);
+    char old_app[ZL_PATH_MAX + 16];
+    snprintf(old_app, sizeof(old_app), "%s.old", target_app);
+    zl_rm_tree(old_app);
+    if (rename(target_app, old_app) != 0 || rename(new_app, target_app) != 0) {
+        if (zl_dir_exists(old_app) && !zl_dir_exists(target_app)) rename(old_app, target_app);
+        zl_rm_tree(work);
+        return false;
+    }
+    zl_rm_tree(work);
+    if (logger) logger("[UPDATE] ZuLauncher.app updated cleanly. Relaunching...", log_ctx);
     if (out_should_exit) *out_should_exit = true;
     return true;
 #else
@@ -929,6 +998,11 @@ static int find_zupather_bin_cb(const ZlWalkEntry *ent, void *ctx) {
         snprintf(out, ZL_PATH_MAX, "%s", ent->rel_path);
         return 1;
     }
+#elif defined(__APPLE__)
+    if (zl_stricmp(bn, "ZuPather") == 0 && ci_contains_u(ent->rel_path, "ZuPather.app/Contents/MacOS/")) {
+        snprintf(out, ZL_PATH_MAX, "%s", ent->rel_path);
+        return 1;
+    }
 #else
     if (ci_ends_u(bn, ".appimage") && ci_contains_u(bn, "zupather")) {
         snprintf(out, ZL_PATH_MAX, "%s", ent->rel_path);
@@ -1001,9 +1075,9 @@ bool zl_download_zupather(
     void *log_ctx
 ) {
     if (!game_root || !info || !info->release.browser_url[0] || !http) return false;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS)
     (void)auth;
-    if (logger) logger("[INFO] ZuPather is a desktop tool (Windows/Linux); open Releases URL to view.", log_ctx);
+    if (logger) logger("[INFO] ZuPather is a desktop tool (Windows/Linux/macOS); open Releases URL to view.", log_ctx);
     return false;
 #else
     char tools_dir[ZL_PATH_MAX], tmp_dir[ZL_PATH_MAX], dl_path[ZL_PATH_MAX];
@@ -1059,6 +1133,12 @@ bool zl_download_zupather(
         if (logger) logger("[ERROR] ZuPather.exe failed PE validation.", log_ctx);
         return false;
     }
+#elif defined(__APPLE__)
+    if (!has_macho_magic(info->installed_bin_path, 65536u)) {
+        if (logger) logger("[ERROR] ZuPather.app failed Mach-O validation.", log_ctx);
+        return false;
+    }
+    chmod(info->installed_bin_path, 0755);
 #else
     if (!has_elf_magic(info->installed_bin_path, 65536u)) {
         if (logger) logger("[ERROR] ZuPather.AppImage failed ELF validation.", log_ctx);

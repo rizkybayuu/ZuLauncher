@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'test/*' ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
@@ -39,8 +39,8 @@ jobs:
             -DCMAKE_C_FLAGS="-O2 -I/tmp/gifdeps/include -I${SYSROOT}/include" \
             -DCMAKE_EXE_LINKER_FLAGS="-L/tmp/gifdeps/lib -L${SYSROOT}/lib"
           cmake --build .ci_build_win32 --parallel
-          test -f builds_v0.1/ZuLauncher.exe
-          python3 - builds_v0.1/ZuLauncher.exe <<'PYEOF'
+          test -f builds_v0.2/ZuLauncher.exe
+          python3 - builds_v0.2/ZuLauncher.exe <<'PYEOF'
           import struct, sys
 
           ALLOWED = {
@@ -99,7 +99,137 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ZuLauncher-MinGW-x86
-          path: builds_v0.1/ZuLauncher.exe
+          path: builds_v0.2/ZuLauncher.exe
+
+  build-macos:
+    name: macOS - Cocoa/OpenGL App Bundle (arm64)
+    runs-on: macos-26
+    needs: [build-windows-mingw]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Homebrew dependencies
+        run: |
+          brew install cmake pkg-config sdl2 freetype jpeg-turbo libpng giflib webp libopenmpt
+
+      - name: Build and audit ZuLauncher.app (macOS arm64)
+        run: |
+          bash compat/macos/build_macos.sh --arm64
+          APP="compat/macos/build/ZuLauncher.app"
+          for bin in zulauncher-gui zulauncher-runner; do
+            file "$APP/Contents/MacOS/$bin"
+            file "$APP/Contents/MacOS/$bin" | grep -q "arm64"
+          done
+          echo "=== Auditing otool -L for unbundled Homebrew / /usr/local refs ==="
+          for bin in "$APP/Contents/MacOS/"zulauncher-* "$APP/Contents/Frameworks/"*.dylib; do
+            [ -f "$bin" ] || continue
+            echo "--- $(basename "$bin") ---"
+            otool -L "$bin"
+            if otool -L "$bin" | awk 'NR>1 {print $1}' | grep -E '^(/opt/homebrew|/usr/local|/opt/local|@rpath)'; then
+              echo "FAIL: unbundled dylib reference in $bin" >&2
+              exit 1
+            fi
+          done
+          codesign --verify --deep --strict "$APP"
+          echo "=== CLI smoke check ==="
+          RUN_HELP="$("$APP/Contents/MacOS/zulauncher-runner" --help 2>&1 || true)"
+          echo "$RUN_HELP" | head -n 10
+          echo "$RUN_HELP" | grep -qi "Native macOS"
+          ! echo "$RUN_HELP" | grep -qi "Native Linux"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZuLauncher-macOS-arm64
+          path: compat/macos/build/ZuLauncher-*-macos-*.tar.gz
+
+  build-ios:
+    name: iOS - UIKit/GLES2 IPA & Simulator (arm64)
+    runs-on: macos-26
+    needs: [build-windows-mingw, build-macos]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache static iOS deps (device + simulator)
+        uses: actions/cache@v4
+        with:
+          path: |
+            compat/ios/deps/device
+            compat/ios/deps/sim
+          key: zl-ios-static-deps-v1
+
+      - name: Build and audit ZuLauncher.ipa (iOS arm64)
+        run: |
+          bash compat/ios/build_ios.sh --device
+          IPA="$(ls compat/ios/build/ZuLauncher-*-ios-arm64-64bit.ipa | head -n 1)"
+          file compat/ios/build/device/ZuLauncher.app/ZuLauncher
+          lipo -info compat/ios/build/device/ZuLauncher.app/ZuLauncher
+          unzip -Z1 "$IPA" | grep -q '^Payload/ZuLauncher.app/ZuLauncher$'
+          unzip -Z1 "$IPA" | grep -q '^Payload/ZuLauncher.app/assets/fonts/.*\.ttf$'
+          unzip -Z1 "$IPA" | grep -q '^Payload/ZuLauncher.app/assets/zulauncher\.png$'
+          unzip -l "$IPA" | head -n 30
+
+      - name: Build and live-test on iOS Simulator (screenshot + logs)
+        run: |
+          bash compat/ios/build_ios.sh --sim
+          SIM_APP="compat/ios/build/sim/ZuLauncher.app"
+          codesign --verify --deep --strict "$SIM_APP"
+          file "$SIM_APP/ZuLauncher"
+          UDID="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          cands = []
+          for rt, devs in data.get("devices", {}).items():
+              if "iOS" not in rt:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      cands.append((rt, d.get("name", ""), d["udid"]))
+          cands.sort(key=lambda x: (x[0], x[1]))
+          if not cands:
+              sys.exit(1)
+          print(cands[-1][2])
+          print(f"Selected simulator: {cands[-1][0]} / {cands[-1][1]} ({cands[-1][2]})", file=sys.stderr)
+          ')"
+          rm -f zulauncher_ios_sim.png zulauncher_ios_sim.log
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$SIM_APP"
+          LAUNCH_OUT="$(xcrun simctl launch "$UDID" com.rizkybayuu.zulauncher)"
+          echo "Launch output: $LAUNCH_OUT"
+          PID="$(echo "$LAUNCH_OUT" | awk '{print $2}')"
+          sleep 6
+          echo "=== Checking process & crash reports ==="
+          xcrun simctl spawn "$UDID" launchctl list | grep -i zulauncher || true
+          ps -p "$PID" -o pid,comm,state || { echo "FAIL: ZuLauncher PID $PID exited early"; exit 1; }
+          if ls ~/Library/Logs/DiagnosticReports/*ZuLauncher* >/dev/null 2>&1; then
+            echo "FAIL: Crash report found!"
+            ls -la ~/Library/Logs/DiagnosticReports/*ZuLauncher*
+            exit 1
+          fi
+          xcrun simctl io "$UDID" screenshot zulauncher_ios_sim.png
+          file zulauncher_ios_sim.png
+          ls -lh zulauncher_ios_sim.png
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'process == "ZuLauncher"' > zulauncher_ios_sim.log 2>&1 || true
+          tail -n 60 zulauncher_ios_sim.log || true
+          xcrun simctl shutdown "$UDID" || true
+
+      - name: Upload iOS Simulator evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZuLauncher-iOS-Sim-Evidence
+          path: |
+            zulauncher_ios_sim.png
+            zulauncher_ios_sim.log
+
+      - name: Upload iOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZuLauncher-iOS-arm64
+          path: compat/ios/build/ZuLauncher-*-ios-arm64-64bit.ipa
 
   sign-windows-signpath:
     name: Sign Windows Binary (SignPath Foundation)

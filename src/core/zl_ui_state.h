@@ -12,6 +12,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS)
+#define ZL_MOBILE_UI 1
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

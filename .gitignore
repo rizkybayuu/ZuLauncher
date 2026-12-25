@@ -1,6 +1,7 @@
 build*/
 builds_v*/
 compat/*/build/
+compat/ios/deps/
 *.o
 *.obj
 *.a

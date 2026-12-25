@@ -176,6 +176,18 @@ static int file_exists_ci_rel(const char *dir, const char *sub_dir, const char *
 }
 
 static bool detect_system_dark_mode(void) {
+#if defined(__APPLE__)
+    FILE *mp = popen("defaults read -g AppleInterfaceStyle 2>/dev/null", "r");
+    if (mp) {
+        char out[128] = {0};
+        if (fgets(out, sizeof(out), mp) != NULL) {
+            pclose(mp);
+            return (strstr(out, "Dark") != NULL);
+        }
+        pclose(mp);
+    }
+    return false;
+#else
     const char *gtk = getenv("GTK_THEME");
     if (gtk && strcasestr(gtk, "dark") != NULL) return true;
     FILE *pp = popen("gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null", "r");
@@ -190,6 +202,7 @@ static bool detect_system_dark_mode(void) {
         }
     }
     return true; /* Dark default on Linux when desktop preference is neutral */
+#endif
 }
 
 static void extract_pe_version_info(const char *exe_path, const char *game_dir, ZdcMeta *meta) {
@@ -619,8 +632,13 @@ static void save_conf_sidecars(const char *game_dir, int is_lite) {
 static void open_url_bg(const char *url) {
     pid_t pid = fork();
     if (pid == 0) {
+#if defined(__APPLE__)
+        const char *argv[] = {"open", url, NULL};
+        execvp("open", (char *const *)argv);
+#else
         const char *argv[] = {"xdg-open", url, NULL};
         execvp("xdg-open", (char *const *)argv);
+#endif
         _exit(127);
     }
 }
@@ -1392,9 +1410,15 @@ int zc_linux_show_dll_checker(const char *exe_path, const char *game_dir, int is
         if (SDL_Init(SDL_INIT_VIDEO) != 0) return 1;
     }
 
+#if defined(__APPLE__)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#endif
     SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);

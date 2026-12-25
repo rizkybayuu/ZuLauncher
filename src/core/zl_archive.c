@@ -1,5 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "zl_archive.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "zl_zip.h"
 
 #include <ctype.h>
@@ -471,11 +474,11 @@ bool zl_archive_extract_to_dir(const char *archive_path, const char *dst_dir, ch
         }
         return false;
     }
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS)
     (void)archive_path;
     if (err_buf) {
         snprintf(err_buf, err_cap,
-                 "On Android, built-in extraction supports .zip, .tar, .tar.gz, and .tgz archives.");
+                 "On mobile platforms, built-in extraction supports .zip, .tar, .tar.gz, and .tgz archives.");
     }
     return false;
 #else

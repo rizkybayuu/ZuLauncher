@@ -14,7 +14,9 @@ extern "C" {
 typedef enum {
     ZL_TARGET_OS_WINDOWS = 0,
     ZL_TARGET_OS_LINUX,
-    ZL_TARGET_OS_ANDROID
+    ZL_TARGET_OS_ANDROID,
+    ZL_TARGET_OS_MACOS,
+    ZL_TARGET_OS_IOS
 } ZlTargetOs;
 
 typedef enum {

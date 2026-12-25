@@ -1,4 +1,7 @@
 #include "zl_featured.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "zl_mod_installer.h"
 #include "zl_version.h"
 
@@ -109,7 +112,13 @@ static int score_asset_url(const char *url) {
     else if (strstr(low, "linux") || strstr(low, "android") || strstr(low, "macos")) score -= 20;
 #elif defined(__ANDROID__)
     if (strstr(low, "android") || strstr(low, "apk")) score += 30;
-    else if (strstr(low, "windows") || strstr(low, "linux") || strstr(low, "macos")) score -= 20;
+    else if (strstr(low, "windows") || strstr(low, "linux") || strstr(low, "macos") || strstr(low, "ios")) score -= 20;
+#elif defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
+    if (strstr(low, "ios") || strstr(low, "ipa")) score += 30;
+    else if (strstr(low, "windows") || strstr(low, "linux") || strstr(low, "android") || strstr(low, "macos")) score -= 20;
+#elif defined(__APPLE__)
+    if (strstr(low, "macos") || strstr(low, "darwin") || strstr(low, "osx")) score += 30;
+    else if (strstr(low, "windows") || strstr(low, "linux") || strstr(low, "android") || strstr(low, "ios")) score -= 20;
 #else
     if (strstr(low, "linux") || strstr(low, "x86_64")) score += 30;
     else if (strstr(low, "windows") || strstr(low, "android") || strstr(low, "macos")) score -= 20;

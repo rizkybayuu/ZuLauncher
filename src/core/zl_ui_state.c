@@ -57,7 +57,7 @@ static const ZlThemePalette s_light = {
     .modal_backdrop    = 0x181C24A0u
 };
 
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
 #define ZL_UI_MENU_BAR_H    34.0f
 #define ZL_UI_MENU_BTN_H    26.0f
 #define ZL_UI_MENU_ITEM_H   34.0f
@@ -1809,7 +1809,7 @@ static void on_click_repo_paste(Clay_ElementId id, Clay_PointerData pd, void *ud
 static void on_click_repo_token_box(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id; ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
         st->pending_prov = (st->modal == ZL_MODAL_GITLAB) ? ZL_PROV_GITLAB : ZL_PROV_GITHUB;
         st->pending_action = ZL_ACTION_PROMPT_TOKEN_INPUT;
 #else
@@ -1893,7 +1893,7 @@ static void on_click_upd_install_zc(Clay_ElementId id, Clay_PointerData pd, void
         st->modal = ZL_MODAL_ZC_INSTALL;
     }
 }
-#ifndef __ANDROID__
+#ifndef ZL_MOBILE_UI
 static void on_click_upd_zp(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id; ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
@@ -3004,7 +3004,7 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
             CLAY(CLAY_ID("ModSrcLocalBtns"), {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8 }
             }) {
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
                 build_zc_btn("BtnPickModUnified", 0, "Browse Local File / Folder...", ZL_BTN_NEUTRAL, true,
                              0.0f, ZL_UI_MODAL_BTN_H, true, 12, pal, dark, on_click_pick_mod_unified, st);
 #else
@@ -3485,7 +3485,7 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
             }
 
             /* Secondary 2: ZuPather */
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
             snprintf(s_zp_pill, sizeof(s_zp_pill), "Desktop Tool");
             zp_pill_bg = pill_blue_bg; zp_pill_fg = pill_blue_fg;
             if (zp->release.has_release) {
@@ -3547,7 +3547,7 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
         bool zl_can_upd = !st->updates.checking && rl->update_available && rl->browser_url[0] != '\0';
         bool zc_can_upd = !st->updates.checking && st->updates.installed_zc_valid && rz->update_available && rz->browser_url[0] != '\0';
         bool zc_show_inst = !st->updates.checking && !st->updates.installed_zc_valid;
-#ifndef __ANDROID__
+#ifndef ZL_MOBILE_UI
         bool zp_can_dl = !st->updates.checking && zp->release.has_release && zp->release.browser_url[0] != '\0' &&
                          (!zp->installed_locally || zp->release.update_available);
 #endif
@@ -3714,7 +3714,7 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                         .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary)
                     }));
                 }
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
                 build_zc_btn("BtnUpdZPRel", 0, "Releases", ZL_BTN_NEUTRAL, true,
                              88.0f, 24.0f, false, 11, pal, dark, on_click_upd_zp_releases, st);
 #else
@@ -4497,7 +4497,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
     const ZlThemePalette *pal = zl_ui_palette_for(st);
 
     bool is_wide_layout = (win_w >= 1040.0f);
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
     bool portrait = (win_h > win_w);
     bool side_by_side = (win_w >= 620.0f);
     float pad_x = 12.0f;
@@ -4572,7 +4572,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                 .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
             },
             .backgroundColor = c_col(pal->bar_bg)
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
             , .border = { .width = { .bottom = 1 }, .color = c_col(pal->bar_border) }
 #endif
         }) {
@@ -4612,7 +4612,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
         CLAY(CLAY_ID("ZCToolbar"), {
             .layout = {
                 .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_TOOLBAR_H) },
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
                 .padding = { 12, 12, 0, 0 },
                 .childGap = 10,
 #else
@@ -4627,13 +4627,13 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
             CLAY(CLAY_ID("ZCSegWrap"), {
                 .layout = {
                     .sizing = { CLAY_SIZING_FIT(218), CLAY_SIZING_FIXED(ZL_UI_TB_BTN_H) },
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
                     .childGap = 2
 #else
                     .childGap = 0
 #endif
                 }
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
                 , .backgroundColor = c_col(pal->workspace_bg),
                 .cornerRadius = CLAY_CORNER_RADIUS(5),
                 .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
@@ -4764,7 +4764,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
             .layout = {
                 .layoutDirection = (portrait || !is_wide_layout) ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT,
                 .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) },
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
                 .padding = { 12, 12, 4, 8 },
                 .childGap = 10
 #else
@@ -5251,7 +5251,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
             .layout = {
                 .layoutDirection = side_by_side ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM,
                 .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(side_by_side ? 46.0f : 56.0f) },
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
                 .padding = { 12, 12, 8, 10 },
 #else
                 .padding = { 18, 18, 0, 16 },
@@ -5259,7 +5259,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                 .childGap = 8,
                 .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
             },
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
             .backgroundColor = c_col(pal->bar_bg),
             .border = { .width = { .top = 1 }, .color = c_col(pal->bar_border) }
 #else
@@ -5308,7 +5308,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
 
         /* 6. Top Menu Dropdown Popups + Cascading Submenus (1:1 ZuCompleluxe Parity) */
         if (st->open_menu > 0 && st->modal == ZL_MODAL_NONE) {
-#ifndef __ANDROID__
+#ifndef ZL_MOBILE_UI
             if (!pointer_down && pointer_x >= 0.0f && pointer_y >= 0.0f) {
                 int prev_m = st->open_menu;
                 if (pt_in_clay_elem(CLAY_ID("ZCMenuBtnFile"), pointer_x, pointer_y))          st->open_menu = 1;
@@ -5474,7 +5474,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
             }
         }
 
-#ifdef __ANDROID__
+#ifdef ZL_MOBILE_UI
         /* Mobile in-canvas overlay modal (desktop Linux & Windows render native OS modal windows via zl_ui_build_modal_clay_tree) */
         if (st->modal != ZL_MODAL_NONE) {
             float mw = win_w * 0.88f;

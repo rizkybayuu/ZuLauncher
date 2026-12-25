@@ -9,8 +9,8 @@
 106 RCDATA "res/fonts/JetBrainsMono-Bold.ttf"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -23,12 +23,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Rizky Bayuu"
             VALUE "FileDescription", "ZuLauncher - Multi-Edition ModLoader & Patch Manager for Zuma Deluxe"
-            VALUE "FileVersion", "0.1.0.0"
+            VALUE "FileVersion", "0.2.0.0"
             VALUE "InternalName", "ZuLauncher"
             VALUE "LegalCopyright", "Copyright (C) 2026 Rizky Bayuu. GPLv3 License."
             VALUE "OriginalFilename", "ZuLauncher.exe"
             VALUE "ProductName", "ZuLauncher"
-            VALUE "ProductVersion", "0.1.0.0"
+            VALUE "ProductVersion", "0.2.0.0"
         END
     END
     BLOCK "VarFileInfo"

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2] - 2026-12-25
+
+### Added
+- **macOS Native App (`ZuLauncher.app`)**: Full `x86_64` (Intel, `macOS 10.14 Mojave`+) and `arm64` (Apple Silicon, `macOS 11.0 Big Sur`+) / Universal bundle support with Cocoa `NSOpenPanel` pickers, `NSWorkspace` URL opener, dark mode appearance sync, OpenGL 2.1 Compatibility rendering, self-contained `Contents/Frameworks/`, SDL2 + dynamic `libopenmpt` audio, and W^X `.zcaot` runtime (`MAP_JIT` on `arm64`).
+- **iOS & iPadOS Native App (`ZuLauncher.ipa` & Simulator)**: Unified single-app UIKit (`safeAreaLayoutGuide`) + OpenGL ES 2.0 (`CAEAGLLayer`) + CoreAudio `AudioQueue` shell for **iOS / iPadOS 13.0–26** (`arm64`) with native `NSURLSession` HTTP transport (cross-host auth header stripping), `UIDocumentPickerViewController` security-scoped bookmarks, in-process patcher, and integrated `ZcNativeRunner` Multi-Layer VFS execution.
+- **Cross-Platform Updater & Featured Catalog Support**: Added `ZL_TARGET_OS_MACOS` / `ZL_TARGET_OS_IOS` asset scoring, architecture-aware macOS release matching, macOS `ZuPather.app` detection/validation, and macOS `.app` atomic self-update support.
+- **5-Platform Min/Max OS Specification Matrix**: Documented exact minimum/maximum supported OS versions, ABI packaging, and hardware requirements across Windows, Linux, Android, macOS, and iOS/iPadOS.
+- **CI/CD Apple Build & Verification**: Added `macos-26` GitHub Actions jobs for `arm64` `ZuLauncher.app` (`otool -L` + `codesign` + CLI smoke checks) and `arm64` `ZuLauncher.ipa` + live iOS Simulator screenshot/crash verification.
+
 ## [0.1] - 2026-12-12
 
 ### Added

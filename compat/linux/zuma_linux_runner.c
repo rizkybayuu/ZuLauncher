@@ -42,7 +42,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+#define TAG "ZuMacOSRunner"
+#else
 #define TAG "ZuLinuxRunner"
+#endif
 
 static ZcNativeRunner   g_runner;
 static pthread_mutex_t  g_runner_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -550,9 +554,7 @@ static int find_ci_entry(const char *dir, const char *wanted, char *out_path, si
 
 static void get_self_dir(char *out, size_t out_sz) {
     char linkbuf[1024];
-    ssize_t n = readlink("/proc/self/exe", linkbuf, sizeof(linkbuf) - 1);
-    if (n > 0) {
-        linkbuf[n] = '\0';
+    if (zc_get_self_exe_path(linkbuf, sizeof(linkbuf))) {
         char *sl = strrchr(linkbuf, '/');
         if (sl) {
             *sl = '\0';
@@ -592,8 +594,13 @@ static void spawn_xdg_open(const char *url) {
     }
     pid_t pid = fork();
     if (pid == 0) {
+#if defined(__APPLE__)
+        const char *argv[] = {"open", url, NULL};
+        execvp("open", (char *const *)argv);
+#else
         const char *argv[] = {"xdg-open", url, NULL};
         execvp("xdg-open", (char *const *)argv);
+#endif
         _exit(127);
     }
 }
@@ -1006,6 +1013,10 @@ static void maybe_auto_elevate_runner(int argc, char **argv, const char *game_di
         }
     }
 
+#if defined(__APPLE__)
+    (void)argc; (void)argv; (void)game_dir; (void)exe_path;
+    return;
+#else
     const char *appimage_env = getenv("APPIMAGE");
     char target_bin[1280] = {0};
     if (appimage_env && appimage_env[0] && access(appimage_env, X_OK) == 0) {
@@ -1055,6 +1066,7 @@ static void maybe_auto_elevate_runner(int argc, char **argv, const char *game_di
     unsetenv("ZC_APPDIR");
     execv(elev_bin, (char *const *)av);
     fprintf(stderr, "[WARN] Elevation failed (%s); continuing unprivileged.\n", strerror(errno));
+#endif
 }
 
 /* ========================================================================= */
@@ -1076,8 +1088,13 @@ static void mkdir_p_local(const char *dir) {
 }
 
 static void print_usage(const char *prog) {
+#if defined(__APPLE__)
+    printf("ZuLauncher Native macOS Runner (%s)\n", ZC_EDITION_NAME);
+    printf("Zero Wine / Zero Rosetta — Static .zcaot Bundle + SDL2 + libopenmpt\n\n");
+#else
     printf("ZuLauncher Native Linux Runner (%s)\n", ZC_EDITION_NAME);
     printf("Zero Wine / Zero Box64 — Static ELF64 AOT + SDL2 + libopenmpt\n\n");
+#endif
     printf("Usage:\n");
     printf("  %s [<game_dir>] [options]\n\n", prog);
     printf("Options:\n");
@@ -1085,9 +1102,15 @@ static void print_usage(const char *prog) {
     printf("  --mod-dir <dir>          Mod overlay directory (highest asset priority)\n");
     printf("  --patch-dir <dir>        Patch overlay directory (modules/ & exe priority)\n");
     printf("  --userdata-dir <dir>     Isolated userdata save directory\n");
+#if defined(__APPLE__)
+    printf("  --aot-dir <dir>          Directory storing .zcaot AOT bundle (default: <game_dir>)\n");
+    printf("  --fullscreen             Start in borderless desktop fullscreen (toggle: F11 / Alt+Enter)\n");
+    printf("  --no-aot                 Disable .zcaot AOT bundle (use x86-32 interpreter fallback)\n");
+#else
     printf("  --aot-dir <dir>          Directory storing libzuma_aot.so (default: <game_dir>)\n");
     printf("  --fullscreen             Start in borderless desktop fullscreen (toggle: F11 / Alt+Enter)\n");
     printf("  --no-aot                 Disable libzuma_aot.so (use x86-32 interpreter fallback)\n");
+#endif
     printf("  --skip-checker           Skip Pre-Launch Module & Dependency Checker dialog\n");
     printf("  --headless-frames <N>    Run without display until N frames render, then exit\n");
     printf("  --timeout <sec>          Headless timeout in seconds (default: 120)\n");
@@ -1273,8 +1296,34 @@ int main(int argc, char **argv) {
     snprintf(g_aot_dir, sizeof(g_aot_dir), "%s",
              (arg_aot_dir && arg_aot_dir[0]) ? arg_aot_dir : game_dir);
 
-    /* Ensure up-to-date x86_64 W^X ELF64 AOT module exists & is dlopen-able (NTFS-resilient) */
+    /* Ensure up-to-date W^X AOT module exists (.zcaot on macOS, ELF64 on Linux) */
     if (!disable_aot) {
+#if defined(__APPLE__)
+        uint8_t sha_m[32];
+        if (zc_sha256_file(exe_path, sha_m) == 0) {
+            char hex16[17];
+            for (int k = 0; k < 8; ++k) snprintf(hex16 + k * 2, 3, "%02x", sha_m[k]);
+            char aot_bundle[1152];
+#if defined(__aarch64__)
+            snprintf(aot_bundle, sizeof(aot_bundle), "%s/zuma_arm64_%s.zcaot", g_aot_dir, hex16);
+            int aot_arch = ZC_AOT_ARCH_ARM64;
+#else
+            snprintf(aot_bundle, sizeof(aot_bundle), "%s/zuma_x86_64_%s.zcaot", g_aot_dir, hex16);
+            int aot_arch = ZC_AOT_ARCH_X86_64;
+#endif
+            if (access(aot_bundle, R_OK) != 0) {
+                ZcAotCompileStats st = {0};
+                char err[256] = {0};
+                mkdir_p_local(g_aot_dir);
+                ZC_LOGI(TAG, "Compiling AOT .zcaot bundle %s from %s ...", aot_bundle, exe_path);
+                if (zc_aot_compile_pe_to_raw_bundle(exe_path, aot_arch, aot_bundle, &st, err, sizeof(err)) == 0) {
+                    ZC_LOGI(TAG, "AOT .zcaot ready: %u blocks, %u insns in %u ms", st.block_count, st.insn_count, st.elapsed_ms);
+                } else {
+                    ZC_LOGW(TAG, "AOT .zcaot compile failed (%s)", err[0] ? err : "unknown");
+                }
+            }
+        }
+#else
         int pre_rc = zc_aot_loader_init(g_aot_dir, exe_path, 0u);
         zc_aot_loader_reset();
         if (pre_rc != 0) {
@@ -1344,6 +1393,7 @@ int main(int argc, char **argv) {
                 }
             }
         }
+#endif
     }
 
     /* Set up SDL2 video + audio before initializing runner so audio hooks can open mixer cleanly */
@@ -1564,7 +1614,7 @@ int main(int argc, char **argv) {
     Uint32 win_flags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_HIDDEN;
 
     SDL_Window *win = SDL_CreateWindow(
-        "Zuma Deluxe - ZuCompleluxe (Native Linux x86_64)",
+        "Zuma Deluxe - ZuLauncher (Native " ZC_PLATFORM_ARCH_NAME ")",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         fixed_w, fixed_h, win_flags);
     if (!win) {

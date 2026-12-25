@@ -638,7 +638,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(30000);
-                conn.setRequestProperty("User-Agent", "ZuLauncher/0.1");
+                conn.setRequestProperty("User-Agent", "ZuLauncher/0.2");
                 if (acceptHdr != null && !acceptHdr.isEmpty()) {
                     applyHeaderLine(conn, acceptHdr, "Accept");
                 } else {
@@ -729,7 +729,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(120000);
-                conn.setRequestProperty("User-Agent", "ZuLauncher/0.1");
+                conn.setRequestProperty("User-Agent", "ZuLauncher/0.2");
                 if (acceptHdr != null && !acceptHdr.isEmpty()) {
                     applyHeaderLine(conn, acceptHdr, "Accept");
                 }

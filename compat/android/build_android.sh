@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPAT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$COMPAT_DIR/.." && pwd)"
-VERSION="v0.1"
+VERSION="v0.2"
 
 CROSS_ROOT="${ANDROID_CROSS_ROOT:-/run/media/rizkybayuu_/RizkybySSD/.android-cross}"
 NDK_DIR="${ANDROID_NDK_ROOT:-$CROSS_ROOT/ndk/android-ndk-r27c}"

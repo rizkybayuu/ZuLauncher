@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ZuLauncher VERSION 0.1 LANGUAGES C RC)
+project(ZuLauncher VERSION 0.2 LANGUAGES C RC)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -47,7 +47,7 @@ add_executable(ZuLauncher WIN32
 
 set_target_properties(ZuLauncher PROPERTIES
     OUTPUT_NAME "ZuLauncher"
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/builds_v0.1"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/builds_v0.2"
 )
 
 target_include_directories(ZuLauncher PRIVATE

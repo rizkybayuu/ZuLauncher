@@ -20,7 +20,13 @@
 #include "zl_zip.h"
 
 #include <SDL2/SDL.h>
+#if defined(__APPLE__)
+#define GL_SILENCE_DEPRECATION 1
+#include <OpenGL/gl.h>
+#include "../macos/zl_macos_bridge.h"
+#else
 #include <GLES2/gl2.h>
+#endif
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -132,9 +138,7 @@ static void center_modal_on_parent(SDL_Window *modal, SDL_Window *parent, int mw
 
 static void get_self_exe_dir(char *out, size_t cap) {
     char exe[ZL_PATH_MAX];
-    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-    if (n > 0) {
-        exe[n] = '\0';
+    if (zc_get_self_exe_path(exe, sizeof(exe))) {
         char *sl = strrchr(exe, '/');
         if (sl) {
             *sl = '\0';
@@ -221,6 +225,9 @@ static void *browse_worker_main(void *arg) {
     } else if (job->action == ZL_ACTION_PICK_MOD_DIR) {
         ok = pick_dialog_linux(true, "Select Mod or Patch Folder", job->start_dir, picked, sizeof(picked));
     } else if (job->action == ZL_ACTION_PICK_ZC_LOCAL_FILE) {
+#if defined(__APPLE__)
+        ok = (zl_macos_pick_file(job->start_dir, "Select ZuCompleluxe Package", picked, sizeof(picked)) == 1);
+#else
         if (has_executable_in_path("zenity")) {
             char start[ZL_PATH_MAX];
             snprintf(start, sizeof(start), "%s/", job->start_dir[0] ? job->start_dir : ".");
@@ -234,6 +241,7 @@ static void *browse_worker_main(void *arg) {
         } else {
             ok = pick_dialog_linux(false, "Select ZuCompleluxe Package", job->start_dir, picked, sizeof(picked));
         }
+#endif
     }
 
     pthread_mutex_lock(&g_browse_mtx);
@@ -279,6 +287,12 @@ static void start_async_browse(ZlPlatformAction action, const char *start_dir) {
 }
 
 static bool pick_dialog_linux(bool is_folder, const char *title, const char *start_dir, char *out_path, size_t cap) {
+#if defined(__APPLE__)
+    if (is_folder) {
+        return zl_macos_pick_folder(start_dir, title, out_path, cap) == 1;
+    }
+    return zl_macos_pick_file(start_dir, title, out_path, cap) == 1;
+#else
     char start[ZL_PATH_MAX];
     snprintf(start, sizeof(start), "%s/", (start_dir && start_dir[0]) ? start_dir : ".");
     if (has_executable_in_path("zenity")) {
@@ -306,6 +320,7 @@ static bool pick_dialog_linux(bool is_folder, const char *title, const char *sta
         }
     }
     return false;
+#endif
 }
 
 static void linux_log_cb(const char *msg, void *ctx) {
@@ -602,6 +617,10 @@ static bool linux_http_download(const char *url, const char *dst_path, void *ctx
 
 static void open_url_linux(const char *url) {
     if (!url || !url[0]) return;
+#if defined(__APPLE__)
+    zl_macos_open_url(url);
+    return;
+#endif
     pid_t pid = fork();
     if (pid == 0) {
         if (fork() == 0) {
@@ -849,6 +868,15 @@ static void *worker_thread_main(void *arg) {
             }
         }
     } else if (wa->kind == WORK_UPD_LAUNCHER) {
+#if defined(__APPLE__)
+        char app_path[ZL_PATH_MAX] = {0};
+        if (!zl_macos_get_app_bundle_path(app_path, sizeof(app_path))) {
+            linux_log_cb("[ERROR] Self-update requires running from ZuLauncher.app.", NULL);
+        } else {
+            ok = zl_apply_launcher_self_update(&wa->upd_copy.launcher, &wa->auth_copy, &s_linux_http, app_path,
+                                               linux_log_cb, NULL, &exit_relaunch);
+        }
+#else
         const char *appimg = getenv("APPIMAGE");
         if (!appimg || !appimg[0]) {
             linux_log_cb("[ERROR] Self-update requires running ZuLauncher.AppImage.", NULL);
@@ -856,6 +884,7 @@ static void *worker_thread_main(void *arg) {
             ok = zl_apply_launcher_self_update(&wa->upd_copy.launcher, &wa->auth_copy, &s_linux_http, appimg,
                                                linux_log_cb, NULL, &exit_relaunch);
         }
+#endif
     } else if (wa->kind == WORK_UPD_ZC) {
         ZlZcPlatformHooks hooks;
         memset(&hooks, 0, sizeof(hooks));
@@ -874,10 +903,17 @@ static void *worker_thread_main(void *arg) {
         hooks.http = &s_linux_http;
         hooks.auth = &wa->auth_copy;
         bool zc_ok = zl_apply_zucompleluxe_update(wa->game_root, &wa->upd_copy, &wa->auth_copy, &hooks, linux_log_cb, NULL);
+#if defined(__APPLE__)
+        char app_path[ZL_PATH_MAX] = {0};
+        bool zl_ok = zl_macos_get_app_bundle_path(app_path, sizeof(app_path))
+            ? zl_apply_launcher_self_update(&wa->upd_copy.launcher, &wa->auth_copy, &s_linux_http, app_path, linux_log_cb, NULL, &exit_relaunch)
+            : false;
+#else
         const char *appimg = getenv("APPIMAGE");
         bool zl_ok = (appimg && appimg[0])
             ? zl_apply_launcher_self_update(&wa->upd_copy.launcher, &wa->auth_copy, &s_linux_http, appimg, linux_log_cb, NULL, &exit_relaunch)
             : false;
+#endif
         ok = zc_ok && zl_ok;
     } else if (wa->kind == WORK_DL_ZUPATHER) {
         ok = zl_download_zupather(wa->game_root, &wa->zp_copy, &wa->auth_copy, &s_linux_http, linux_log_cb, NULL);
@@ -960,6 +996,9 @@ static void start_worker(ZlLinuxWorkKind kind, const char *title) {
 }
 
 static int detect_system_dark_hint(void) {
+#if defined(__APPLE__)
+    return zl_macos_is_dark_mode() ? 1 : 0;
+#else
     const char *gtk = getenv("GTK_THEME");
     if (gtk && strcasestr(gtk, "dark") != NULL) return 1;
     if (gtk && strcasestr(gtk, "light") != NULL) return 0;
@@ -992,6 +1031,7 @@ static int detect_system_dark_hint(void) {
         }
     }
     return 1;
+#endif
 }
 
 static bool handle_pending_action_unlocked(void) {
@@ -1111,6 +1151,8 @@ static void find_fonts_dir(char *out, size_t cap) {
         snprintf(out, cap, "%s/usr/share/zulauncher/fonts", appdir);
         if (zl_dir_exists(out)) return;
     }
+    snprintf(out, cap, "%s/../Resources/fonts", g_self_dir);
+    if (zl_dir_exists(out)) return;
     snprintf(out, cap, "%s/../share/zulauncher/fonts", g_self_dir);
     if (zl_dir_exists(out)) return;
     snprintf(out, cap, "%s/res/fonts", g_self_dir);
@@ -1123,6 +1165,17 @@ static void pick_initial_game_dir(const char *cli_dir, char *out, size_t cap) {
         snprintf(out, cap, "%s", cli_dir);
         return;
     }
+#if defined(__APPLE__)
+    char app_path[ZL_PATH_MAX] = {0};
+    if (zl_macos_get_app_bundle_path(app_path, sizeof(app_path))) {
+        char parent[ZL_PATH_MAX];
+        zl_path_dirname(app_path, parent, sizeof(parent));
+        if (parent[0]) {
+            snprintf(out, cap, "%s", parent);
+            return;
+        }
+    }
+#endif
     const char *appimg = getenv("APPIMAGE");
     if (appimg && appimg[0]) {
         char parent[ZL_PATH_MAX];
@@ -1226,8 +1279,9 @@ static bool save_png_rgba(const char *path, int w, int h, const uint8_t *rgba_bo
 }
 
 static void setup_launcher_icon(SDL_Window *win) {
-    char cands[5][ZL_PATH_MAX];
+    char cands[6][ZL_PATH_MAX];
     int n = 0;
+    snprintf(cands[n++], ZL_PATH_MAX, "%s/../Resources/zulauncher.png", g_self_dir);
     const char *appdir = getenv("ZC_APPDIR");
     if (!appdir || !appdir[0]) appdir = getenv("APPDIR");
     if (appdir && appdir[0]) {
@@ -1283,7 +1337,16 @@ int main(int argc, char **argv) {
     }
 
     g_orig_argv = argv;
+#if defined(__APPLE__)
+    {
+        char app_path[ZL_PATH_MAX] = {0};
+        if (zl_macos_get_app_bundle_path(app_path, sizeof(app_path))) {
+            zl_updater_cleanup_self_residuals(app_path);
+        }
+    }
+#else
     zl_updater_cleanup_self_residuals(getenv("APPIMAGE"));
+#endif
 
     if (cli_validate && cli_validate[0]) {
         ZlValidationReport r;
@@ -1301,9 +1364,15 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+#if defined(__APPLE__)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
     uint32_t win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
@@ -1445,10 +1514,21 @@ int main(int argc, char **argv) {
 
     while (running) {
         if (g_should_exit) {
+#if defined(__APPLE__)
+            char app_path[ZL_PATH_MAX] = {0};
+            if (zl_macos_get_app_bundle_path(app_path, sizeof(app_path))) {
+                if (fork() == 0) {
+                    const char *av[] = { "/usr/bin/open", "-n", app_path, NULL };
+                    execv("/usr/bin/open", (char *const *)av);
+                    _exit(127);
+                }
+            }
+#else
             const char *appimg = getenv("APPIMAGE");
             if (appimg && appimg[0] && g_orig_argv) {
                 execv(appimg, g_orig_argv);
             }
+#endif
             running = false;
             break;
         }

@@ -180,6 +180,7 @@ static const char *rcdata_id_to_relpath(uint16_t id) {
         case 2019: return "modules/zumaextraskin.dll";
         case 2020: return "modules/zumacustompath.dll";
         case 2021: return "modules/zumacolorramp.dll";
+        case 2022: return "modules/zumaachievement.dll";
 
         case 2100: return "patch-only/properties/layout.xml";
         case 2101: return "patch-only/properties/overlay.xml";
@@ -194,6 +195,52 @@ static const char *rcdata_id_to_relpath(uint16_t id) {
         case 2216: return "patch-only/images/_baSymbol.jpg";
         case 2217: return "patch-only/images/_baDotSymbol.jpg";
         case 2218: return "patch-only/images/zumacompleluxelogo.png";
+        case 2220: return "patch-only/images/ach_card_trophies_6x1_sheet.jpg";
+        case 2221: return "patch-only/images/_ach_card_trophies_6x1_sheet.jpg";
+        case 2222: return "patch-only/images/ach_reward_icons_40.jpg";
+        case 2223: return "patch-only/images/_ach_reward_icons_40.jpg";
+        case 2224: return "patch-only/images/ach_reward_icons_locked_40.jpg";
+        case 2225: return "patch-only/images/_ach_reward_icons_locked_40.jpg";
+        case 2226: return "patch-only/images/ach_frog_emerald.jpg";
+        case 2227: return "patch-only/images/_ach_frog_emerald.jpg";
+        case 2228: return "patch-only/images/ach_frog_emerald_top.jpg";
+        case 2229: return "patch-only/images/_ach_frog_emerald_top.jpg";
+        case 2230: return "patch-only/images/ach_frog_emerald_tongue.jpg";
+        case 2231: return "patch-only/images/_ach_frog_emerald_tongue.jpg";
+        case 2232: return "patch-only/images/ach_frog_emerald_eyeblink.jpg";
+        case 2233: return "patch-only/images/_ach_frog_emerald_eyeblink.jpg";
+        case 2234: return "patch-only/images/ach_frog_obsidian.jpg";
+        case 2235: return "patch-only/images/_ach_frog_obsidian.jpg";
+        case 2236: return "patch-only/images/ach_frog_obsidian_top.jpg";
+        case 2237: return "patch-only/images/_ach_frog_obsidian_top.jpg";
+        case 2238: return "patch-only/images/ach_frog_obsidian_tongue.jpg";
+        case 2239: return "patch-only/images/_ach_frog_obsidian_tongue.jpg";
+        case 2240: return "patch-only/images/ach_frog_obsidian_eyeblink.jpg";
+        case 2241: return "patch-only/images/_ach_frog_obsidian_eyeblink.jpg";
+        case 2242: return "patch-only/images/ach_frog_sungod.jpg";
+        case 2243: return "patch-only/images/_ach_frog_sungod.jpg";
+        case 2244: return "patch-only/images/ach_frog_sungod_top.jpg";
+        case 2245: return "patch-only/images/_ach_frog_sungod_top.jpg";
+        case 2246: return "patch-only/images/ach_frog_sungod_tongue.jpg";
+        case 2247: return "patch-only/images/_ach_frog_sungod_tongue.jpg";
+        case 2248: return "patch-only/images/ach_frog_sungod_eyeblink.jpg";
+        case 2249: return "patch-only/images/_ach_frog_sungod_eyeblink.jpg";
+        case 2250: return "patch-only/images/ach_frog_cosmic.jpg";
+        case 2251: return "patch-only/images/_ach_frog_cosmic.jpg";
+        case 2252: return "patch-only/images/ach_frog_cosmic_top.jpg";
+        case 2253: return "patch-only/images/_ach_frog_cosmic_top.jpg";
+        case 2254: return "patch-only/images/ach_frog_cosmic_tongue.jpg";
+        case 2255: return "patch-only/images/_ach_frog_cosmic_tongue.jpg";
+        case 2256: return "patch-only/images/ach_frog_cosmic_eyeblink.jpg";
+        case 2257: return "patch-only/images/_ach_frog_cosmic_eyeblink.jpg";
+        case 2258: return "patch-only/images/ach_frog_prismatic.jpg";
+        case 2259: return "patch-only/images/_ach_frog_prismatic.jpg";
+        case 2260: return "patch-only/images/ach_frog_prismatic_top.jpg";
+        case 2261: return "patch-only/images/_ach_frog_prismatic_top.jpg";
+        case 2262: return "patch-only/images/ach_frog_prismatic_tongue.jpg";
+        case 2263: return "patch-only/images/_ach_frog_prismatic_tongue.jpg";
+        case 2264: return "patch-only/images/ach_frog_prismatic_eyeblink.jpg";
+        case 2265: return "patch-only/images/_ach_frog_prismatic_eyeblink.jpg";
         default:   return NULL;
     }
 }
@@ -1031,6 +1078,152 @@ bool zl_install_patcher_package_to_slots(
         }
     }
 
+    zl_rm_tree(tmp_root);
+    return split_ok;
+}
+
+bool zl_validate_luxor_source(
+    const char *path,
+    char *out_mjz_path,
+    size_t mjz_cap,
+    char *out_err,
+    size_t err_cap
+) {
+    if (out_mjz_path && mjz_cap > 0) out_mjz_path[0] = '\0';
+    if (out_err && err_cap > 0) out_err[0] = '\0';
+    if (!path || !path[0]) {
+        if (out_err && err_cap > 0) snprintf(out_err, err_cap, "Select Luxor folder or data.mjz file.");
+        return false;
+    }
+
+    char mjz_p[ZL_PATH_MAX] = {0};
+    if (zl_file_exists(path)) {
+        snprintf(mjz_p, sizeof(mjz_p), "%s", path);
+    } else if (zl_dir_exists(path)) {
+        if (!zl_resolve_ci_file(path, "data/data.mjz", mjz_p, sizeof(mjz_p))) {
+            zl_resolve_ci_file(path, "data.mjz", mjz_p, sizeof(mjz_p));
+        }
+    }
+    if (!mjz_p[0] || !zl_file_exists(mjz_p)) {
+        if (out_err && err_cap > 0) snprintf(out_err, err_cap, "Missing data/data.mjz in selected Luxor path.");
+        return false;
+    }
+
+    FILE *fp = fopen(mjz_p, "rb");
+    if (!fp) {
+        if (out_err && err_cap > 0) snprintf(out_err, err_cap, "Cannot open data.mjz.");
+        return false;
+    }
+    unsigned char hdr[16];
+    size_t got = fread(hdr, 1, 16, fp);
+    fclose(fp);
+    if (got != 16 || memcmp(hdr, "MJZ0", 4) != 0) {
+        if (out_err && err_cap > 0) snprintf(out_err, err_cap, "Invalid MJZ0 header in data.mjz.");
+        return false;
+    }
+    unsigned int total = (unsigned int)hdr[8] | ((unsigned int)hdr[9] << 8) |
+                         ((unsigned int)hdr[10] << 16) | ((unsigned int)hdr[11] << 24);
+    if (total == 0 || total > 65536u) {
+        if (out_err && err_cap > 0) snprintf(out_err, err_cap, "Invalid MJZ0 entry count (%u).", total);
+        return false;
+    }
+    if (out_mjz_path && mjz_cap > 0) snprintf(out_mjz_path, mjz_cap, "%s", mjz_p);
+    if (out_err && err_cap > 0) snprintf(out_err, err_cap, "OK: data.mjz verified (%u entries).", total);
+    return true;
+}
+
+bool zl_install_zuluxer(
+    const char *game_root,
+    const ZlZcInstallOpts *opts,
+    const ZlZcPlatformHooks *hooks,
+    zl_log_fn logger,
+    void *log_ctx
+) {
+    if (!game_root || !game_root[0] || !opts || !hooks || !hooks->run_patcher) {
+        if (logger) logger("[ERROR] ZuLuxer installer missing required arguments.", log_ctx);
+        return false;
+    }
+    char mjz_path[ZL_PATH_MAX] = {0}, mjz_err[192] = {0};
+    if (!zl_validate_luxor_source(opts->luxor_path, mjz_path, sizeof(mjz_path), mjz_err, sizeof(mjz_err))) {
+        if (logger) {
+            char msg[320];
+            snprintf(msg, sizeof(msg), "[ERROR] %s", mjz_err[0] ? mjz_err : "Invalid Luxor data.mjz path.");
+            logger(msg, log_ctx);
+        }
+        return false;
+    }
+
+    char tmp_root[ZL_PATH_MAX], stage_dir[ZL_PATH_MAX], pkg_path[ZL_PATH_MAX] = {0};
+    zl_path_join(tmp_root, sizeof(tmp_root), game_root, "extras/.installer_tmp_zlx");
+    zl_path_join(stage_dir, sizeof(stage_dir), tmp_root, "stage");
+    zl_rm_tree(tmp_root);
+    zl_mkdir_p(stage_dir);
+
+    if (opts->from_local_file && opts->local_pkg_path[0]) {
+        if (!zl_file_exists(opts->local_pkg_path)) {
+            if (logger) logger("[ERROR] Selected local ZuLuxer package does not exist.", log_ctx);
+            zl_rm_tree(tmp_root);
+            return false;
+        }
+        snprintf(pkg_path, sizeof(pkg_path), "%s", opts->local_pkg_path);
+    } else if (hooks->http && hooks->http->request_mem && hooks->http->download_file) {
+        char *json = NULL;
+        size_t jlen = 0;
+        long code = 0;
+        char rel_url[512];
+        snprintf(rel_url, sizeof(rel_url), "https://api.github.com/repos/%s/releases/latest", ZL_ZULUXER_REPO);
+        if (logger) logger("[NET] Checking latest ZuLuxer release on GitHub...", log_ctx);
+        if (hooks->http->request_mem(rel_url, NULL, "application/vnd.github+json", &code, &json, &jlen, hooks->http->ctx) &&
+            json && code == 200) {
+            char dl_url[512] = {0}, tag[64] = {0};
+            if (zl_pick_release_asset_url(json, false, false, dl_url, sizeof(dl_url), tag, sizeof(tag)) && dl_url[0]) {
+                const char *bn = zl_path_basename(dl_url);
+                if (!bn || !bn[0]) bn = "ZuLuxer.AppImage";
+                zl_path_join(pkg_path, sizeof(pkg_path), tmp_root, bn);
+                long dcode = 0;
+                if (logger) {
+                    char msg[320];
+                    snprintf(msg, sizeof(msg), "[NET] Downloading %s (%s)...", bn, tag[0] ? tag : "latest");
+                    logger(msg, log_ctx);
+                }
+                if (!hooks->http->download_file(dl_url, NULL, "application/octet-stream", pkg_path, &dcode, hooks->http->ctx) || dcode != 200) {
+                    pkg_path[0] = '\0';
+                }
+            }
+        }
+        free(json);
+    }
+
+    if (!pkg_path[0]) {
+        if (logger) logger("[ERROR] No ZuLuxer package found online. Choose 'Local File...' to install a downloaded ZuLuxer.AppImage.", log_ctx);
+        zl_rm_tree(tmp_root);
+        return false;
+    }
+
+    if (logger) logger("[STAGE] Preparing isolated copy of Vanilla Zuma for ZuLuxer...", log_ctx);
+    ZlStageVanillaCtx sc = { game_root, stage_dir, true };
+    if (zl_walk_dir(game_root, stage_vanilla_cb, &sc) != 0 || !sc.ok) {
+        if (logger) logger("[ERROR] Failed preparing isolated staging copy.", log_ctx);
+        zl_rm_tree(tmp_root);
+        return false;
+    }
+
+    ZlZcInstallOpts eff = *opts;
+    eff.is_zuluxer = true;
+    eff.full_game = true;
+    eff.is_lite = false;
+    if (eff.target_w <= 0) eff.target_w = 1200;
+    if (eff.target_h <= 0) eff.target_h = 675;
+
+    if (logger) logger("[PATCH] Running ZuLuxer patcher inside isolated staging...", log_ctx);
+    bool patched = hooks->run_patcher(pkg_path, "", stage_dir, &eff, logger, log_ctx);
+    if (!patched) {
+        if (logger) logger("[ERROR] ZuLuxer patcher failed in staging.", log_ctx);
+        zl_rm_tree(tmp_root);
+        return false;
+    }
+
+    bool split_ok = zl_split_staged_zucompleluxe(game_root, stage_dir, true, "ZuLuxer", "Zuma Luxor Enhanced", logger, log_ctx);
     zl_rm_tree(tmp_root);
     return split_ok;
 }

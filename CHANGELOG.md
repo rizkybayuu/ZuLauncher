@@ -1,13 +1,43 @@
 # Changelog
 
-## [0.2] - 2026-12-25
+## [0.2] - 2026-12-28
 
 ### Added
+- **ZuLuxer Featured Installer & Direct `data.mjz` Selection (`src/core/zl_featured.c`, `src/core/zl_zc_installer.{h,c}`, `src/core/zl_ui_state.{h,c}`, `compat/linux/zl_linux_gui.c`)**:
+  - Unlocked Featured `ZuLuxer` (`coming_soon = false`) with `ZL_MODAL_ZULUXER_INSTALL` offering **Online Latest** / **Local File...** and **Luxor Folder...** / **data.mjz File...** pickers, live `MJZ0` header validation (`zl_validate_luxor_source`), and isolated staging CLI execution (`patch <stage_dir> --luxor-dir <path>`).
+- **Per-Mod `cached_images/` VFS Isolation (`compat/common/zc_vfs.c`, `src/core/zl_migrator.c`)**:
+  - Isolates synthesized `cached_images/` per active mod in `resolve_multi_layer` / `resolve_write_path` and ignores `cached_images/` during root migration/separation.
+- **ZuPather Linked-Folder Sync Environment (`compat/linux/zl_linux_gui.c`, `src/win32/zl_win_main.c`)**:
+  - Passes `ZULAUNCHER_ROOT`, `ZULAUNCHER_MOD`, and `ZULAUNCHER_PATCH` (from `cfg.selected_mod` / `cfg.selected_patch`) when launching ZuPather so ZuPather auto-syncs with the active mod and patch stack.
+- **Sidecar #23 (`zumaextraadv.dll`) Support in Linux Checker UI (`compat/linux/zuma_linux_checker_ui.c`)**:
+  - Updated `ZuCompleluxe` module table to `23` modules (adding `zumaextraadv.dll` right after `zumaachievement.dll`) while keeping `ZuLuxer` at `17` modules.
+- **Pure-Engine Patch Contract, Delta `resources_extra.xml` Merging & Sidecar #22 (`zumaachievement.dll`) Integration (`src/core/zl_res_merge.h`, `src/core/zl_migrator.{h,c}`, `src/core/zl_stage_win.c`, `src/core/zl_zc_installer.c`, `compat/common/zc_vfs.c`, `src/vendored/zc_ach_assets.{h,c}`, `src/vendored/zc_ach_recipes.h`, `src/tests/test_zl_core.c`)**:
+  - Enforces a pure-engine `extras/patch/<Patch>` boundary (`Zuma.exe`, `modules/*.dll`, delta `properties/resources_extra.xml`, and dynamic `properties/layout.xml`), pruning and migrating non-engine visual assets (`images/`, `imagescustomres/`, `overlay.xml`, `transitions.xml`) into `extras/mods/Zuma Compleluxe/` (`zl_prune_patch_non_engine_files`, `zl_sanitize_patch_resources_extra`) so Patch-Only runs adaptively across Vanilla and third-party mods.
+  - Dynamically merges Patch + Mod delta `properties/resources_extra.xml` overlays (including `MM_BUTTON` split handling) across Windows ephemeral staging (`zl_stage_win.c`) and Linux/Android/macOS/iOS Multi-Layer VFS (`zc_vfs.c`), integrates Sidecar #22 (`zumaachievement.dll`) staging/migration and vendored C99 pure-retail synthesis parity, and adds unit test coverage (`test_zl_core.c` tests 12-15).
+- **ZuLuxer / *Zuma Luxor Enhanced* Root Separation, Required-Patch Locking & Native-Alpha Asset Precedence (`src/core/zl_migrator.c`, `src/core/zl_validator.c`, `src/core/zl_stage_win.c`, `compat/common/zc_vfs.c`, `src/tests/test_zl_core.c`)**:
+  - Detects *ZuLuxer* roots via `modules/zumaluxorport.dll`, `images/zumaluxorlogo.png`, and `bak/.zl_deployed_manifest.txt`, separating them cleanly into pure-engine `extras/patch/ZuLuxer` and `extras/mods/Zuma Luxor Enhanced` while preserving Vanilla `properties/resources.xml`.
+  - Filters and prunes non-vanilla shadow backups (`is_never_vanilla_bak_rel`, `prune_nonvanilla_bak_files`) before restoring `bak/` so deployed patch fonts/images never leak back into Vanilla root, locks required *ZuLuxer* patches (`zl_mod_requires_zuluxer`), suppresses legacy `.gif`/`.jpg` siblings when active mods supply native-alpha `.png`/`.webp` assets (`purge_legacy_siblings_for_native_alpha` on Windows, `mod_suppresses_legacy_sibling` in POSIX VFS), and adds regression coverage (`test_zl_core.c` test 16).
+- **Standard Mod & Patch Packaging Guide (`docs/mod_and_patch_packaging_guide.md`)**:
+  - Documented standard `extras/mods/` and `extras/patch/` directory schemas and distribution guidelines.
 - **macOS Native App (`ZuLauncher.app`)**: Full `x86_64` (Intel, `macOS 10.14 Mojave`+) and `arm64` (Apple Silicon, `macOS 11.0 Big Sur`+) / Universal bundle support with Cocoa `NSOpenPanel` pickers, `NSWorkspace` URL opener, dark mode appearance sync, OpenGL 2.1 Compatibility rendering, self-contained `Contents/Frameworks/`, SDL2 + dynamic `libopenmpt` audio, and W^X `.zcaot` runtime (`MAP_JIT` on `arm64`).
-- **iOS & iPadOS Native App (`ZuLauncher.ipa` & Simulator)**: Unified single-app UIKit (`safeAreaLayoutGuide`) + OpenGL ES 2.0 (`CAEAGLLayer`) + CoreAudio `AudioQueue` shell for **iOS / iPadOS 13.0–26** (`arm64`) with native `NSURLSession` HTTP transport (cross-host auth header stripping), `UIDocumentPickerViewController` security-scoped bookmarks, in-process patcher, and integrated `ZcNativeRunner` Multi-Layer VFS execution.
+- **iOS & iPadOS Native App (`ZuLauncher.ipa` & Simulator)**: Unified single-app UIKit (`safeAreaLayoutGuide`) + OpenGL ES 2.0 (`CAEAGLLayer`) + CoreAudio `AudioQueue` shell for **iOS / iPadOS 13.0-26** (`arm64`) with native `NSURLSession` HTTP transport (cross-host auth header stripping), `UIDocumentPickerViewController` security-scoped bookmarks, in-process patcher, and integrated `ZcNativeRunner` Multi-Layer VFS execution.
 - **Cross-Platform Updater & Featured Catalog Support**: Added `ZL_TARGET_OS_MACOS` / `ZL_TARGET_OS_IOS` asset scoring, architecture-aware macOS release matching, macOS `ZuPather.app` detection/validation, and macOS `.app` atomic self-update support.
 - **5-Platform Min/Max OS Specification Matrix**: Documented exact minimum/maximum supported OS versions, ABI packaging, and hardware requirements across Windows, Linux, Android, macOS, and iOS/iPadOS.
 - **CI/CD Apple Build & Verification**: Added `macos-26` GitHub Actions jobs for `arm64` `ZuLauncher.app` (`otool -L` + `codesign` + CLI smoke checks) and `arm64` `ZuLauncher.ipa` + live iOS Simulator screenshot/crash verification.
+
+### Changed
+- **Native Runtime Resilience, `COMDLG32.DLL` Save Dialogs & Stack-Safe Vendored Assets (`compat/native_runtime/zc_win32_native.{h,c}`, `compat/linux/zuma_linux_runner.c`, `src/vendored/zc_proc_assets.c`, `src/vendored/zc_ach_assets.c`)**:
+  - Added worker-thread `sigaltstack`/`sigsetjmp` fault capture (`zc_win32_native_try_worker_fault`), extended `msvcrt` math shims plus `MSVCRT.DLL!strncat`, implemented native Linux `COMDLG32.DLL!GetSaveFileNameA` (`kdialog`/`zenity`) for Trophy Card JPEG export, heap-allocated procedural synthesis buffers, updated vendored `zc_ach_assets.c` with bit-exact Hover alpha and anchored grass on Click, and clarified SignPath Foundation status as planned / pending re-application.
+
+### Fixed
+- **Separate `ZuLuxer` (17 Modules) vs `ZuCompleluxe` (22 Modules) Linux Checker UI (`compat/linux/zuma_linux_checker_ui.c`)**:
+  - Added `zumaluxorport.dll` detection inside `check_and_load_modules()` so `ZuLuxer` displays its exact 17-module table (`zumaluxorport.dll`, `zumaextraadv.dll`, `"7-Color Luxor Ball Pipeline Engine"`) and `ZuLuxer` title/banner instead of `ZuCompleluxe`'s 22-module table.
+- **`Separate` Root Cleanup of Standalone Port `.AppImage` Wrappers (`src/core/zl_migrator.c`)**:
+  - Added `Zuma Luxor Enhanced.AppImage`, `Zuma Compleluxe.AppImage`, `Zuma Compleluxe Lite.AppImage`, and `Zuma Deluxe.AppImage` to `to_delete_from_root` during root separation (uniformly matching `extras/patch/` + `extras/.aot_cache/` without touching `ZuLauncher.AppImage` or installer AppImages).
+- **Pure-Delta `baDotz_extra.gif`, `save_png` Guard & Dual `imagescustomres/` Ach UI Scaling (`compat/common/zc_android_image_scaler.c`)**:
+  - Emits pure-delta 6-dot `baDotz_extra.gif` (`90x15`) without duplicating vanilla `baDotz.gif`, guards procedural `.png` writes from overwriting handcrafted `.jpg`/`.webp` trophy sheets, and scales Achievement UI assets into `imagescustomres/`.
+- **Patch-Only vs Full-Game Root Separation & Vanilla `levels/levels.xml` Preservation (`src/core/zl_migrator.c`, `src/core/zl_validator.c`)**:
+  - Fixed **Separate into `extras/`** removing vanilla `levels/levels.xml` on Patch-Only installations by verifying *ZuCompleluxe* markers (`levels_xml_has_zc_markers`) before migrating `levels.xml` to a Full-Game mod, generating dynamic patch `layout.xml`, and invalidating stale AOT caches.
 
 ## [0.1] - 2026-12-12
 

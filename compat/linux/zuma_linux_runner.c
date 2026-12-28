@@ -765,12 +765,17 @@ static _Thread_local volatile int g_emu_fault_si_code = 0;
 
 static void emu_fault_sigaction(int sig, siginfo_t *si, void *ucontext) {
     (void)ucontext;
+    uintptr_t faddr = si ? (uintptr_t)si->si_addr : 0u;
+    int fcode = si ? si->si_code : 0;
     if (g_emu_fault_armed) {
         g_emu_fault_armed = 0;
         g_emu_fault_sig = sig;
-        g_emu_fault_addr = si ? (uintptr_t)si->si_addr : 0u;
-        g_emu_fault_si_code = si ? si->si_code : 0;
+        g_emu_fault_addr = faddr;
+        g_emu_fault_si_code = fcode;
         siglongjmp(g_emu_fault_jmp, 1);
+    }
+    if (zc_win32_native_try_worker_fault(sig, faddr, fcode)) {
+        return;
     }
     struct sigaction dfl;
     memset(&dfl, 0, sizeof(dfl));

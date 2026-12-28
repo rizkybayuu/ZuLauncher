@@ -187,16 +187,16 @@ bool zl_win_inproc_patch_stage(
     if (assets_dir && assets_dir[0] && zl_dir_exists(assets_dir)) {
         char po_src[ZL_PATH_MAX];
         zl_path_join(po_src, sizeof(po_src), assets_dir, "patch-only");
-        copy_subtree_if_present(po_src, stage_dir);
-
-        /* Replicate tut_mouse_r_.jpg -> tut_mouse_m_.jpg */
-        char mr_p[ZL_PATH_MAX], mm_p[ZL_PATH_MAX];
-        if (zl_resolve_ci_file(stage_dir, "images/tut_mouse_r_.jpg", mr_p, sizeof(mr_p))) {
-            zl_path_join(mm_p, sizeof(mm_p), stage_dir, "images/tut_mouse_m_.jpg");
-            zl_copy_file(mr_p, mm_p);
-        }
-
         if (opts->full_game) {
+            copy_subtree_if_present(po_src, stage_dir);
+
+            /* Replicate tut_mouse_r_.jpg -> tut_mouse_m_.jpg */
+            char mr_p[ZL_PATH_MAX], mm_p[ZL_PATH_MAX];
+            if (zl_resolve_ci_file(stage_dir, "images/tut_mouse_r_.jpg", mr_p, sizeof(mr_p))) {
+                zl_path_join(mm_p, sizeof(mm_p), stage_dir, "images/tut_mouse_m_.jpg");
+                zl_copy_file(mr_p, mm_p);
+            }
+
             char fg_src[ZL_PATH_MAX];
             zl_path_join(fg_src, sizeof(fg_src), assets_dir, "full-game");
             /* Clean Vanilla level subdirectories overwritten by Full-Game levels before copy */
@@ -220,21 +220,25 @@ bool zl_win_inproc_patch_stage(
                 }
             }
             copy_subtree_if_present(fg_src, stage_dir);
+        } else {
+            char po_props[ZL_PATH_MAX], stg_props[ZL_PATH_MAX];
+            zl_path_join(po_props, sizeof(po_props), po_src, "properties");
+            zl_path_join(stg_props, sizeof(stg_props), stage_dir, "properties");
+            copy_subtree_if_present(po_props, stg_props);
         }
     }
 
     bool full_mode = opts->full_game;
-    zc_android_generate_procedural_retail_assets(stage_dir, NULL, inproc_zc_log);
-    zc_android_generate_dialog_button_locked(stage_dir, inproc_zc_log);
-    zc_android_generate_advtemple5_tut(stage_dir, inproc_zc_log);
-    zc_android_generate_badotz_extra(stage_dir, inproc_zc_log);
-    if (!opts->official_spheres && !full_mode) {
-        zc_android_generate_legacy_balls(stage_dir, NULL, inproc_zc_log);
+    if (full_mode) {
+        zc_android_generate_procedural_retail_assets(stage_dir, NULL, inproc_zc_log);
+        zc_android_generate_dialog_button_locked(stage_dir, inproc_zc_log);
+        zc_android_generate_advtemple5_tut(stage_dir, inproc_zc_log);
+        zc_android_generate_badotz_extra(stage_dir, inproc_zc_log);
+        zc_android_generate_powerups(stage_dir, NULL, inproc_zc_log);
     }
-    zc_android_generate_powerups(stage_dir, NULL, inproc_zc_log);
     zc_android_generate_resources_extra_xml(stage_dir, opts->is_lite, full_mode, tw, th, NULL, inproc_zc_log);
 
-    if (tw != 640 || th != 480) {
+    if (full_mode && (tw != 640 || th != 480)) {
         zc_android_generate_custom_menubar(stage_dir, tw, th, inproc_zc_log);
         zc_android_generate_scaled_ui_assets(stage_dir, tw, th, full_mode, inproc_zc_log);
     }
@@ -245,26 +249,43 @@ bool zl_win_inproc_patch_stage(
     }
 
     if (assets_dir && assets_dir[0] && zl_dir_exists(assets_dir)) {
-        static const char *const kSidecars[21] = {
-            "zumadllchecker.dll", "zumacustommap.dll", "zumacplxcredit.dll",
-            "zumatestingkit.dll", "zumadisplay.dll", "zumareshandler.dll",
-            "zumapriority.dll", "zumablends.dll", "zumapathattr.dll",
-            "zumaextraoption.dll", "zumacolorblind.dll", "zumaerrorreport.dll",
-            "zumaextraskin.dll", "zumacustompath.dll", "zumacolorramp.dll",
-            "zumawebploader.dll", "zumawebpplayer.dll", "zumaoverlay.dll",
-            "zumatransition.dll", "zumaextracurve.dll", "zumaextracolor.dll"
+        static const struct {
+            const char *name;
+            bool full_only;
+        } kSidecars[] = {
+            { "zumadllchecker.dll",  false },
+            { "zumacustommap.dll",   false },
+            { "zumacplxcredit.dll",  false },
+            { "zumatestingkit.dll",  false },
+            { "zumadisplay.dll",     false },
+            { "zumareshandler.dll",  false },
+            { "zumapriority.dll",    false },
+            { "zumablends.dll",      false },
+            { "zumapathattr.dll",    false },
+            { "zumaextraoption.dll", false },
+            { "zumacolorblind.dll",  false },
+            { "zumaerrorreport.dll", false },
+            { "zumaextraskin.dll",   false },
+            { "zumacustompath.dll",  false },
+            { "zumacolorramp.dll",   false },
+            { "zumaachievement.dll", false },
+            { "zumawebploader.dll",  true  },
+            { "zumawebpplayer.dll",  true  },
+            { "zumaoverlay.dll",     true  },
+            { "zumatransition.dll",  true  },
+            { "zumaextracurve.dll",  false },
+            { "zumaextracolor.dll",  false }
         };
         char mod_src_dir[ZL_PATH_MAX], mod_dst_dir[ZL_PATH_MAX];
         zl_path_join(mod_src_dir, sizeof(mod_src_dir), assets_dir, "modules");
         zl_path_join(mod_dst_dir, sizeof(mod_dst_dir), stage_dir, "modules");
         if (zl_dir_exists(mod_src_dir)) {
             zl_mkdir_p(mod_dst_dir);
-            for (int i = 0; i < 21; ++i) {
-                bool full_only = (i >= 15 && i <= 18);
-                if (opts->is_lite && full_only) continue;
+            for (size_t i = 0; i < sizeof(kSidecars) / sizeof(kSidecars[0]); ++i) {
+                if (opts->is_lite && kSidecars[i].full_only) continue;
                 char sdll[ZL_PATH_MAX], ddll[ZL_PATH_MAX];
-                zl_path_join(sdll, sizeof(sdll), mod_src_dir, kSidecars[i]);
-                zl_path_join(ddll, sizeof(ddll), mod_dst_dir, kSidecars[i]);
+                zl_path_join(sdll, sizeof(sdll), mod_src_dir, kSidecars[i].name);
+                zl_path_join(ddll, sizeof(ddll), mod_dst_dir, kSidecars[i].name);
                 if (zl_file_exists(sdll)) zl_copy_file(sdll, ddll);
             }
         }

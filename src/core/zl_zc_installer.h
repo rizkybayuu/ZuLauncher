@@ -15,7 +15,9 @@ typedef struct {
     bool full_game;
     bool official_spheres;
     bool from_local_file;
+    bool is_zuluxer;
     char local_pkg_path[ZL_PATH_MAX];
+    char luxor_path[ZL_PATH_MAX];
     int  target_w;
     int  target_h;
 } ZlZcInstallOpts;
@@ -68,6 +70,24 @@ bool zl_install_patcher_package_to_slots(
     const char *pkg_path,
     const char *patch_slot,
     const char *mod_slot,
+    const ZlZcPlatformHooks *hooks,
+    zl_log_fn logger,
+    void *log_ctx
+);
+
+/* Validate a Luxor source path (accepts direct data.mjz file, <dir>/data/data.mjz, or <dir>/data.mjz). */
+bool zl_validate_luxor_source(
+    const char *path,
+    char *out_mjz_path,
+    size_t mjz_cap,
+    char *out_err,
+    size_t err_cap
+);
+
+/* End-to-end ZuLuxer installer: validate data.mjz, fetch/use local package, run patcher in staging, split to extras/. */
+bool zl_install_zuluxer(
+    const char *game_root,
+    const ZlZcInstallOpts *opts,
     const ZlZcPlatformHooks *hooks,
     zl_log_fn logger,
     void *log_ctx

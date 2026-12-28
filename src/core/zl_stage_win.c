@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "zl_stage_win.h"
 #include "zl_migrator.h"
+#include "zl_res_merge.h"
 #include "zl_version.h"
 
 #include <stdio.h>
@@ -46,6 +47,38 @@ static bool has_ci_pref(const char *s, const char *p) {
     return true;
 }
 
+static void purge_legacy_siblings_for_native_alpha(const char *mod_root, const char *rt_root, const char *rel) {
+    if (!has_ci_pref(rel, "images/") && !has_ci_pref(rel, "fonts/") && !has_ci_pref(rel, "levels/")) {
+        return;
+    }
+    const char *slash = strrchr(rel, '/');
+    if (!slash) return;
+    const char *fname = slash + 1;
+    if (fname[0] == '_') return;
+    const char *dot = strrchr(fname, '.');
+    if (!dot || dot == fname) return;
+    if (zl_stricmp(dot, ".png") != 0 && zl_stricmp(dot, ".webp") != 0) return;
+
+    size_t dlen = (size_t)(slash - rel);
+    size_t slen = (size_t)(dot - fname);
+    if (slen == 0 || dlen + slen + 16 >= ZL_PATH_MAX) return;
+
+    static const char *const k_legacy_exts[3] = { ".jpg", ".jpeg", ".gif" };
+    for (int i = 0; i < 3; ++i) {
+        char sib_rel[ZL_PATH_MAX], sib_abs[ZL_PATH_MAX], mod_abs[ZL_PATH_MAX];
+        snprintf(sib_rel, sizeof(sib_rel), "%.*s/%.*s%s", (int)dlen, rel, (int)slen, fname, k_legacy_exts[i]);
+        if (!zl_resolve_ci_file(mod_root, sib_rel, mod_abs, sizeof(mod_abs)) &&
+            zl_resolve_ci_file(rt_root, sib_rel, sib_abs, sizeof(sib_abs))) {
+            zl_remove_file(sib_abs);
+        }
+        snprintf(sib_rel, sizeof(sib_rel), "%.*s/_%.*s%s", (int)dlen, rel, (int)slen, fname, k_legacy_exts[i]);
+        if (!zl_resolve_ci_file(mod_root, sib_rel, mod_abs, sizeof(mod_abs)) &&
+            zl_resolve_ci_file(rt_root, sib_rel, sib_abs, sizeof(sib_abs))) {
+            zl_remove_file(sib_abs);
+        }
+    }
+}
+
 static int overlay_copy_cb(const ZlWalkEntry *ent, void *ctx) {
     ZlOverlayCtx *c = (ZlOverlayCtx *)ctx;
     if (c->skip_base_specials && is_skip_base_entry(ent->rel_path)) {
@@ -76,6 +109,9 @@ static int overlay_copy_cb(const ZlWalkEntry *ent, void *ctx) {
     if (!zl_hardlink_or_copy(src, dst)) {
         c->ok = false;
         return -1;
+    }
+    if (c->preserve_existing_exe_and_modules) {
+        purge_legacy_siblings_for_native_alpha(c->src_dir, c->dst_dir, ent->rel_path);
     }
     return 0;
 }
@@ -136,8 +172,9 @@ bool zl_prepare_launch_plan(
         return false;
     }
 
-    /* Layer 2: Patch (overrides EXE, modules, resources_extra, layout, extra colors, imagescustomres) */
+    /* Layer 2: Pure-engine Patch (EXE, modules, delta resources_extra.xml, dynamic layout.xml) */
     if (out_plan->patch_dir[0] && zl_dir_exists(out_plan->patch_dir)) {
+        zl_prune_patch_non_engine_files(game_root, out_plan->patch_dir, logger, log_ctx);
         zl_sanitize_patch_resources_extra(game_root, out_plan->patch_dir);
         ZlOverlayCtx patch_ctx = { out_plan->patch_dir, out_plan->runtime_dir, false, suppress_ztl, true, false, rep->exe_name, true };
         if (zl_walk_dir(out_plan->patch_dir, overlay_copy_cb, &patch_ctx) != 0 || !patch_ctx.ok) {
@@ -153,6 +190,28 @@ bool zl_prepare_launch_plan(
         if (zl_walk_dir(out_plan->mod_dir, overlay_copy_cb, &mod_ctx) != 0 || !mod_ctx.ok) {
             if (logger) logger("[ERROR] Failed overlaying Mod layer into staging.", log_ctx);
             return false;
+        }
+    }
+
+    /* Layer 3b: Merge Patch + Mod delta properties/resources_extra.xml when both layers define one */
+    if (out_plan->patch_dir[0] && out_plan->mod_dir[0] &&
+        zl_dir_exists(out_plan->patch_dir) && zl_dir_exists(out_plan->mod_dir)) {
+        char patch_rxml[ZL_PATH_MAX], mod_rxml[ZL_PATH_MAX], rt_rxml[ZL_PATH_MAX];
+        if (zl_resolve_ci_file(out_plan->patch_dir, "properties/resources_extra.xml", patch_rxml, sizeof(patch_rxml)) &&
+            zl_resolve_ci_file(out_plan->mod_dir, "properties/resources_extra.xml", mod_rxml, sizeof(mod_rxml))) {
+            if (!zl_resolve_ci_file(out_plan->runtime_dir, "properties/resources_extra.xml", rt_rxml, sizeof(rt_rxml))) {
+                zl_path_join(rt_rxml, sizeof(rt_rxml), out_plan->runtime_dir, "properties/resources_extra.xml");
+            }
+            char rt_prop[ZL_PATH_MAX];
+            zl_path_dirname(rt_rxml, rt_prop, sizeof(rt_prop));
+            if (rt_prop[0]) zl_mkdir_p(rt_prop);
+            /* Critical: unlink hardlink before writing so Mod's original file is never mutated */
+            remove(rt_rxml);
+            if (!zl_merge_resources_extra_files(patch_rxml, mod_rxml, rt_rxml)) {
+                if (logger) logger("[ERROR] Failed merging Patch + Mod properties/resources_extra.xml delta.", log_ctx);
+                return false;
+            }
+            if (logger) logger("[LAUNCH] Merged Patch + Mod properties/resources_extra.xml delta.", log_ctx);
         }
     }
 

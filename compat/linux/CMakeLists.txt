@@ -118,6 +118,7 @@ add_executable(zulauncher-gui
     "${ZL_COMPAT_ROOT}/common/zc_android_pe_patcher.c"
     "${ZL_COMPAT_ROOT}/common/zc_clay_gles.c"
     "${ZL_REPO_ROOT}/src/vendored/zc_proc_assets.c"
+    "${ZL_REPO_ROOT}/src/vendored/zc_ach_assets.c"
     "${ZL_REPO_ROOT}/src/vendored/zc_pe_core.c"
     "${ZL_REPO_ROOT}/src/vendored/zc_pe_upx.c"
     "${ZL_REPO_ROOT}/src/vendored/zc_site_resolver.c"

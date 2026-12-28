@@ -328,7 +328,7 @@ static void *worker_thread_main(void *arg) {
     AndroidWorkerArgs *wa = (AndroidWorkerArgs *)arg;
     bool ok = false;
     if (wa->kind == WORK_SETUP_SEPARATE) {
-        ok = zl_migrate_root_to_extras(wa->game_root, "ZuCompleluxe", "Zuma Compleluxe", android_log_cb, NULL);
+        ok = zl_migrate_root_to_extras(wa->game_root, NULL, NULL, android_log_cb, NULL);
     } else if (wa->kind == WORK_INSTALL_ZC) {
         ZlZcPlatformHooks hooks;
         memset(&hooks, 0, sizeof(hooks));
@@ -475,6 +475,7 @@ static void dispatch_pending_action_locked(void) {
             }
             if (s_ui.cfg.selected_patch[0]) {
                 snprintf(patch_dir, sizeof(patch_dir), "%s/%s/%s", s_ui.game_root, ZL_PATCH_REL, s_ui.cfg.selected_patch);
+                zl_prune_patch_non_engine_files(s_ui.game_root, patch_dir, NULL, NULL);
                 zl_sanitize_patch_resources_extra(s_ui.game_root, patch_dir);
             }
             zl_resolve_userdata_dir(s_ui.game_root, &s_ui.cfg, userdata_dir, sizeof(userdata_dir));

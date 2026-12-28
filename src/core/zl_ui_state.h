@@ -29,6 +29,7 @@ typedef enum {
     ZL_MODAL_MOD_SOURCE,
     ZL_MODAL_MOD_CONFIRM,
     ZL_MODAL_ZC_INSTALL,
+    ZL_MODAL_ZULUXER_INSTALL,
     ZL_MODAL_GITHUB,
     ZL_MODAL_GITLAB,
     ZL_MODAL_UPDATES,
@@ -49,6 +50,10 @@ typedef enum {
     ZL_ACTION_PICK_MOD_DIR,
     ZL_ACTION_PICK_MOD_UNIFIED,
     ZL_ACTION_PICK_ZC_LOCAL_FILE,
+    ZL_ACTION_PICK_LUXOR_DIR,
+    ZL_ACTION_PICK_LUXOR_MJZ,
+    ZL_ACTION_PICK_ZULUXER_LOCAL_FILE,
+    ZL_ACTION_RUN_ZULUXER_INSTALL,
     ZL_ACTION_SETUP_SEPARATE,
     ZL_ACTION_RUN_ZC_INSTALL,
     ZL_ACTION_LAUNCH_GAME,
@@ -169,6 +174,7 @@ typedef struct {
     char                del_confirm_name[128];
 
     ZlZcInstallOpts     zc_opts;
+    ZlZcInstallOpts     zlx_opts;
     bool                busy;
     char                busy_title[128];
     char                status_line[256];

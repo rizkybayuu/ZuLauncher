@@ -23,6 +23,7 @@ set(ZL_IOS_SOURCES
     "${ZL_REPO_ROOT}/src/core/zl_featured.c"
     "${ZL_REPO_ROOT}/src/core/zl_ui_state.c"
     "${ZL_REPO_ROOT}/src/vendored/zc_proc_assets.c"
+    "${ZL_REPO_ROOT}/src/vendored/zc_ach_assets.c"
     "${ZL_REPO_ROOT}/src/vendored/zc_pe_core.c"
     "${ZL_REPO_ROOT}/src/vendored/zc_pe_upx.c"
     "${ZL_REPO_ROOT}/src/vendored/zc_site_resolver.c"

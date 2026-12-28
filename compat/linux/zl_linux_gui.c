@@ -53,7 +53,8 @@ typedef enum {
     WORK_UPD_ZC,
     WORK_UPD_ALL,
     WORK_DL_ZUPATHER,
-    WORK_INSTALL_FEATURED
+    WORK_INSTALL_FEATURED,
+    WORK_INSTALL_ZULUXER
 } ZlLinuxWorkKind;
 
 static ZlUiState       g_ui;
@@ -242,6 +243,36 @@ static void *browse_worker_main(void *arg) {
             ok = pick_dialog_linux(false, "Select ZuCompleluxe Package", job->start_dir, picked, sizeof(picked));
         }
 #endif
+    } else if (job->action == ZL_ACTION_PICK_LUXOR_DIR) {
+        ok = pick_dialog_linux(true, "Select Luxor Folder (containing data/data.mjz)", job->start_dir, picked, sizeof(picked));
+    } else if (job->action == ZL_ACTION_PICK_LUXOR_MJZ) {
+        if (has_executable_in_path("zenity")) {
+            char start[ZL_PATH_MAX];
+            snprintf(start, sizeof(start), "%s/", job->start_dir[0] ? job->start_dir : ".");
+            const char *av[] = {
+                "zenity", "--file-selection", "--title", "Select Luxor data.mjz File", "--filename", start,
+                "--file-filter=Luxor Archive (data.mjz) | *.mjz *.MJZ",
+                "--file-filter=All Files | *",
+                NULL
+            };
+            ok = run_argv_capture(av, picked, sizeof(picked));
+        } else {
+            ok = pick_dialog_linux(false, "Select Luxor data.mjz File", job->start_dir, picked, sizeof(picked));
+        }
+    } else if (job->action == ZL_ACTION_PICK_ZULUXER_LOCAL_FILE) {
+        if (has_executable_in_path("zenity")) {
+            char start[ZL_PATH_MAX];
+            snprintf(start, sizeof(start), "%s/", job->start_dir[0] ? job->start_dir : ".");
+            const char *av[] = {
+                "zenity", "--file-selection", "--title", "Select ZuLuxer Package", "--filename", start,
+                "--file-filter=ZuLuxer Packages | *.AppImage *.appimage *.zip *.exe",
+                "--file-filter=All Files | *",
+                NULL
+            };
+            ok = run_argv_capture(av, picked, sizeof(picked));
+        } else {
+            ok = pick_dialog_linux(false, "Select ZuLuxer Package", job->start_dir, picked, sizeof(picked));
+        }
     }
 
     pthread_mutex_lock(&g_browse_mtx);
@@ -637,6 +668,51 @@ static void open_url_linux(const char *url) {
 
 static bool linux_run_zc_patcher(const char *pkg_or_exe_path, const char *assets_dir, const char *stage_dir,
                                  const ZlZcInstallOpts *opts, zl_log_fn logger, void *log_ctx) {
+    if (opts && opts->is_zuluxer) {
+        if (!pkg_or_exe_path || !pkg_or_exe_path[0]) {
+            if (logger) logger("[ERROR] ZuLuxer package path is empty.", log_ctx);
+            return false;
+        }
+        chmod(pkg_or_exe_path, 0755);
+        int pfd[2];
+        if (pipe(pfd) != 0) return false;
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(pfd[0]);
+            dup2(pfd[1], STDOUT_FILENO);
+            dup2(pfd[1], STDERR_FILENO);
+            close(pfd[1]);
+            setenv("APPIMAGE_EXTRACT_AND_RUN", "1", 1);
+            char *const av[] = {
+                (char *)pkg_or_exe_path,
+                (char *)"patch",
+                (char *)stage_dir,
+                (char *)"--luxor-dir",
+                (char *)opts->luxor_path,
+                NULL
+            };
+            execv(pkg_or_exe_path, av);
+            perror("execv ZuLuxer failed");
+            _exit(127);
+        }
+        close(pfd[1]);
+        FILE *fp = fdopen(pfd[0], "r");
+        if (fp) {
+            char line[512];
+            while (fgets(line, sizeof(line), fp)) {
+                size_t l = strlen(line);
+                while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+                if (l > 0 && logger) logger(line, log_ctx);
+            }
+            fclose(fp);
+        } else {
+            close(pfd[0]);
+        }
+        int st = 1;
+        waitpid(pid, &st, 0);
+        return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    }
+
     (void)pkg_or_exe_path;
     (void)logger;
     (void)log_ctx;
@@ -781,7 +857,7 @@ static void *worker_thread_main(void *arg) {
     bool exit_relaunch = false;
 
     if (wa->kind == WORK_SETUP_SEPARATE) {
-        ok = zl_migrate_root_to_extras(wa->game_root, "ZuCompleluxe", "Zuma Compleluxe", linux_log_cb, NULL);
+        ok = zl_migrate_root_to_extras(wa->game_root, NULL, NULL, linux_log_cb, NULL);
     } else if (wa->kind == WORK_INSTALL_ZC) {
         ZlZcPlatformHooks hooks;
         memset(&hooks, 0, sizeof(hooks));
@@ -806,6 +882,7 @@ static void *worker_thread_main(void *arg) {
             }
             if (wa->selected_patch[0]) {
                 snprintf(patch_dir, sizeof(patch_dir), "%s/%s/%s", wa->game_root, ZL_PATCH_REL, wa->selected_patch);
+                zl_prune_patch_non_engine_files(wa->game_root, patch_dir, linux_log_cb, NULL);
                 zl_sanitize_patch_resources_extra(wa->game_root, patch_dir);
             }
 
@@ -926,6 +1003,15 @@ static void *worker_thread_main(void *arg) {
         hooks.http = &s_linux_http;
         hooks.auth = &wa->auth_copy;
         ok = zl_featured_install_entry(wa->game_root, &wa->feat_entry, &wa->auth_copy, &s_linux_http, &hooks, linux_log_cb, NULL);
+    } else if (wa->kind == WORK_INSTALL_ZULUXER) {
+        ZlZcPlatformHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.http_get = linux_http_get;
+        hooks.http_download = linux_http_download;
+        hooks.run_patcher = linux_run_zc_patcher;
+        hooks.http = &s_linux_http;
+        hooks.auth = &wa->auth_copy;
+        ok = zl_install_zuluxer(wa->game_root, &wa->zc_opts, &hooks, linux_log_cb, NULL);
     }
 
     pthread_mutex_lock(&g_ui_mtx);
@@ -947,6 +1033,8 @@ static void *worker_thread_main(void *arg) {
         zl_ui_push_log(&g_ui, ok ? "[DONE] ZuPather installed into extras/tools/ZuPather/." : "[FAIL] ZuPather download failed.");
     } else if (wa->kind == WORK_INSTALL_FEATURED) {
         zl_ui_push_log(&g_ui, ok ? "[DONE] Partnered package installed into extras/." : "[FAIL] Partnered package install failed.");
+    } else if (wa->kind == WORK_INSTALL_ZULUXER) {
+        zl_ui_push_log(&g_ui, ok ? "[DONE] ZuLuxer installed into extras/!" : "[FAIL] ZuLuxer install failed.");
     }
     g_worker_active = 0;
     g_main_dirty = 1;
@@ -968,7 +1056,7 @@ static void start_worker(ZlLinuxWorkKind kind, const char *title) {
     wa->share_userdata = g_ui.cfg.share_vanilla_userdata;
     wa->use_zumatest_log = g_ui.cfg.use_zumatest_log;
     wa->suppress_zumatest_log = (g_ui.report.has_zumatest_log && !g_ui.cfg.use_zumatest_log);
-    wa->zc_opts = g_ui.zc_opts;
+    wa->zc_opts = (kind == WORK_INSTALL_ZULUXER) ? g_ui.zlx_opts : g_ui.zc_opts;
     wa->auth_copy = g_ui.auth;
     wa->upd_copy = g_ui.updates;
     wa->zp_copy = g_ui.zupather;
@@ -1044,6 +1132,9 @@ static bool handle_pending_action_unlocked(void) {
         case ZL_ACTION_PICK_MOD_ARCHIVE:
         case ZL_ACTION_PICK_MOD_DIR:
         case ZL_ACTION_PICK_ZC_LOCAL_FILE:
+        case ZL_ACTION_PICK_LUXOR_DIR:
+        case ZL_ACTION_PICK_LUXOR_MJZ:
+        case ZL_ACTION_PICK_ZULUXER_LOCAL_FILE:
             start_async_browse(act, g_ui.game_root);
             break;
         case ZL_ACTION_SETUP_SEPARATE:
@@ -1051,6 +1142,9 @@ static bool handle_pending_action_unlocked(void) {
             break;
         case ZL_ACTION_RUN_ZC_INSTALL:
             start_worker(WORK_INSTALL_ZC, "Installing ZuCompleluxe...");
+            break;
+        case ZL_ACTION_RUN_ZULUXER_INSTALL:
+            start_worker(WORK_INSTALL_ZULUXER, "Installing ZuLuxer...");
             break;
         case ZL_ACTION_LAUNCH_GAME:
             if (g_ui.cfg.minimize_on_launch && g_win) {
@@ -1112,6 +1206,11 @@ static bool handle_pending_action_unlocked(void) {
                 pid_t pid = fork();
                 if (pid == 0) {
                     if (fork() == 0) {
+                        if (g_ui.game_root[0]) {
+                            setenv("ZULAUNCHER_ROOT", g_ui.game_root, 1);
+                        }
+                        setenv("ZULAUNCHER_MOD", g_ui.cfg.selected_mod, 1);
+                        setenv("ZULAUNCHER_PATCH", g_ui.cfg.selected_patch, 1);
                         const char *av[] = { g_ui.zupather.installed_bin_path, g_ui.game_root[0] ? g_ui.game_root : NULL, NULL };
                         execv(g_ui.zupather.installed_bin_path, (char *const *)av);
                         _exit(127);
@@ -1756,6 +1855,11 @@ int main(int argc, char **argv) {
                     } else if (b_act == ZL_ACTION_PICK_ZC_LOCAL_FILE) {
                         g_ui.zc_opts.from_local_file = true;
                         snprintf(g_ui.zc_opts.local_pkg_path, sizeof(g_ui.zc_opts.local_pkg_path), "%s", b_path);
+                    } else if (b_act == ZL_ACTION_PICK_LUXOR_DIR || b_act == ZL_ACTION_PICK_LUXOR_MJZ) {
+                        snprintf(g_ui.zlx_opts.luxor_path, sizeof(g_ui.zlx_opts.luxor_path), "%s", b_path);
+                    } else if (b_act == ZL_ACTION_PICK_ZULUXER_LOCAL_FILE) {
+                        g_ui.zlx_opts.from_local_file = true;
+                        snprintf(g_ui.zlx_opts.local_pkg_path, sizeof(g_ui.zlx_opts.local_pkg_path), "%s", b_path);
                     }
                     pthread_mutex_unlock(&g_ui_mtx);
                 }

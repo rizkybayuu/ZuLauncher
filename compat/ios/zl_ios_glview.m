@@ -449,7 +449,7 @@ static void *worker_thread_main(void *arg) {
     hooks.auth = &wa->auth_copy;
 
     if (wa->kind == WORK_SETUP_SEPARATE) {
-        ok = zl_migrate_root_to_extras(wa->game_root, "ZuCompleluxe", "Zuma Compleluxe", ios_log_cb, NULL);
+        ok = zl_migrate_root_to_extras(wa->game_root, NULL, NULL, ios_log_cb, NULL);
     } else if (wa->kind == WORK_INSTALL_ZC) {
         ok = zl_install_zucompleluxe(wa->game_root, &wa->zc_opts, &hooks, ios_log_cb, NULL);
     } else if (wa->kind == WORK_UPD_ZC) {
@@ -739,6 +739,7 @@ static void dispatch_pending_action_locked(void) {
             }
             if (s_ui.cfg.selected_patch[0]) {
                 snprintf(ea->patch_dir, sizeof(ea->patch_dir), "%s/%s/%s", s_ui.game_root, ZL_PATCH_REL, s_ui.cfg.selected_patch);
+                zl_prune_patch_non_engine_files(s_ui.game_root, ea->patch_dir, NULL, NULL);
                 zl_sanitize_patch_resources_extra(s_ui.game_root, ea->patch_dir);
             }
             zl_resolve_userdata_dir(s_ui.game_root, &s_ui.cfg, ea->userdata_dir, sizeof(ea->userdata_dir));

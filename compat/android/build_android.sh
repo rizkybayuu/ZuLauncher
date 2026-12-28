@@ -152,6 +152,7 @@ build_launcher_so_for_abi() {
         "$COMPAT_DIR/common/zc_android_pe_patcher.c"
         "$COMPAT_DIR/common/zc_clay_gles.c"
         "$REPO_ROOT/src/vendored/zc_proc_assets.c"
+        "$REPO_ROOT/src/vendored/zc_ach_assets.c"
         "$REPO_ROOT/src/vendored/zc_pe_core.c"
         "$REPO_ROOT/src/vendored/zc_pe_upx.c"
         "$REPO_ROOT/src/vendored/zc_site_resolver.c"
@@ -236,6 +237,7 @@ build_runner_so_for_abi() {
             -DZUCOMPLELUXE_EDITION_LITE=0 \
             -I"$COMPAT_DIR/common" \
             -I"$COMPAT_DIR/native_runtime" \
+            -I"$REPO_ROOT/src/core" \
             -I"$REPO_ROOT/src/vendored" \
             -I"$SCRIPT_DIR/jni" \
             -I"$PREBUILT/include" \

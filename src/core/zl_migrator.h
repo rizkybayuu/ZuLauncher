@@ -33,10 +33,20 @@ bool zl_split_staged_zucompleluxe(
 );
 
 /* Ensure patch_dir/properties/resources_extra.xml does not reference Full-Game-only
- * composite main menu button assets (MM_BUTTON / MM_BUTTON_TRIGGER) when mmbutton.png
- * is absent from patch_dir. If a companion mod in game_root/extras/mods/ provides
- * mmbutton.png and lacks properties/resources_extra.xml, preserves the full XML there first. */
+ * composite main menu button assets (MM_BUTTON / MM_BUTTON_TRIGGER) when mmbutton
+ * is absent from patch_dir, and is delta-only (no legacy full-copy vanilla entries). */
 bool zl_sanitize_patch_resources_extra(const char *game_root, const char *patch_dir);
+
+/* Enforce pure-engine contract on patch_dir: if images/, imagescustomres/,
+ * properties/overlay.xml, properties/transitions.xml, or properties/resources.xml
+ * exist inside patch_dir, copy any missing visual assets into
+ * game_root/extras/mods/Zuma Compleluxe/ (when present) before removing them. */
+bool zl_prune_patch_non_engine_files(
+    const char *game_root,
+    const char *patch_dir,
+    zl_log_fn logger,
+    void *log_ctx
+);
 
 #ifdef __cplusplus
 }

@@ -38,6 +38,7 @@ add_executable(ZuLauncher WIN32
     src/vendored/zc_pe_stages_ext.c
     src/vendored/zc_pe_verifier.c
     src/vendored/zc_proc_assets.c
+    src/vendored/zc_ach_assets.c
     src/vendored/zc_x86.c
     compat/common/zc_android_image_scaler.c
     compat/common/zc_curv.c

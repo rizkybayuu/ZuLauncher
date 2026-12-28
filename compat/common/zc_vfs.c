@@ -1,6 +1,7 @@
 #include "zc_vfs.h"
 #include "zc_edition_caps.h"
 #include "zc_curv.h"
+#include "zl_res_merge.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -10,6 +11,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define ZC_VFS_MAX_CACHED_DIRS 512
 
@@ -33,6 +35,7 @@ static size_t          g_vfs_dir_count = 0;
 static char            g_overlay_mod[1024] = {0};
 static char            g_overlay_patch[1024] = {0};
 static char            g_overlay_userdata[1024] = {0};
+static char            g_merged_rxml_path[1024] = {0};
 static int             g_suppress_zumatest_log = -1;
 
 static int is_zumatest_suppressed(void) {
@@ -67,9 +70,17 @@ static void clear_vfs_cache_locked(void) {
     g_vfs_dir_count = 0;
 }
 
+static void clear_merged_rxml_locked(void) {
+    if (g_merged_rxml_path[0]) {
+        unlink(g_merged_rxml_path);
+        g_merged_rxml_path[0] = '\0';
+    }
+}
+
 void zc_vfs_invalidate_cache(void) {
     pthread_mutex_lock(&g_vfs_mtx);
     clear_vfs_cache_locked();
+    clear_merged_rxml_locked();
     pthread_mutex_unlock(&g_vfs_mtx);
 }
 
@@ -269,6 +280,7 @@ void zc_vfs_set_overlay_layers(const char *mod_dir, const char *patch_dir, const
     snprintf(g_overlay_patch, sizeof(g_overlay_patch), "%s", (patch_dir && patch_dir[0]) ? patch_dir : "");
     snprintf(g_overlay_userdata, sizeof(g_overlay_userdata), "%s", (userdata_dir && userdata_dir[0]) ? userdata_dir : "");
     clear_vfs_cache_locked();
+    clear_merged_rxml_locked();
     pthread_mutex_unlock(&g_vfs_mtx);
 }
 
@@ -307,6 +319,41 @@ static int is_patch_priority_rel(const char *rel) {
     return 0;
 }
 
+static int mod_suppresses_legacy_sibling(const char *mod_dir, const char *rel) {
+    if (!mod_dir || !mod_dir[0] || !rel || !rel[0]) return 0;
+    if (!ci_starts_with_local(rel, "images/") &&
+        !ci_starts_with_local(rel, "fonts/") &&
+        !ci_starts_with_local(rel, "levels/")) {
+        return 0;
+    }
+    const char *slash = strrchr(rel, '/');
+    if (!slash) return 0;
+    size_t dlen = (size_t)(slash - rel);
+    const char *fname = slash + 1;
+    const char *dot = strrchr(fname, '.');
+    if (!dot || dot == fname) return 0;
+
+    int is_legacy_ext = (strcasecmp(dot, ".jpg") == 0 ||
+                         strcasecmp(dot, ".jpeg") == 0 ||
+                         strcasecmp(dot, ".gif") == 0);
+    int is_mask_file = (fname[0] == '_' && fname[1] != '\0' &&
+                        (is_legacy_ext || strcasecmp(dot, ".png") == 0));
+    if (!is_legacy_ext && !is_mask_file) return 0;
+
+    const char *stem_start = is_mask_file ? (fname + 1) : fname;
+    size_t slen = (size_t)(dot - stem_start);
+    if (slen == 0 || dlen + slen + 16 >= 512) return 0;
+
+    char cand[512], tmp[1024];
+    snprintf(cand, sizeof(cand), "%.*s/%.*s.png", (int)dlen, rel, (int)slen, stem_start);
+    if (resolve_vfs_path_internal(mod_dir, cand, 0, tmp, sizeof(tmp))) return 1;
+#if ZC_HAS_WEBP
+    snprintf(cand, sizeof(cand), "%.*s/%.*s.webp", (int)dlen, rel, (int)slen, stem_start);
+    if (resolve_vfs_path_internal(mod_dir, cand, 0, tmp, sizeof(tmp))) return 1;
+#endif
+    return 0;
+}
+
 static int resolve_multi_layer(const char *root_dir, const char *rel_path, int want_dir,
                                char *out_abs, size_t out_cap) {
     char rel_buf[512];
@@ -342,6 +389,56 @@ static int resolve_multi_layer(const char *root_dir, const char *rel_path, int w
         }
     }
 
+    /* Strict per-mod cached_images isolation: each mod gets its own extras/mods/<Mod>/cached_images/ */
+    if (mod_dir[0]) {
+        if (strcasecmp(rel, "cached_images") == 0 || ci_starts_with_local(rel, "cached_images/")) {
+            return resolve_vfs_path_internal(mod_dir, rel, want_dir, out_abs, out_cap);
+        }
+    }
+
+    /* Merge Patch + Mod delta properties/resources_extra.xml when both layers ship one */
+    if (!want_dir && strcasecmp(rel, "properties/resources_extra.xml") == 0 &&
+        patch_dir[0] && mod_dir[0]) {
+        char patch_rxml[1024], mod_rxml[1024];
+        if (resolve_vfs_path_internal(patch_dir, rel, 0, patch_rxml, sizeof(patch_rxml)) &&
+            resolve_vfs_path_internal(mod_dir, rel, 0, mod_rxml, sizeof(mod_rxml))) {
+            char cached[1024] = {0};
+            pthread_mutex_lock(&g_vfs_mtx);
+            if (g_merged_rxml_path[0]) {
+                struct stat mst;
+                if (stat(g_merged_rxml_path, &mst) == 0 && S_ISREG(mst.st_mode)) {
+                    snprintf(cached, sizeof(cached), "%s", g_merged_rxml_path);
+                } else {
+                    g_merged_rxml_path[0] = '\0';
+                }
+            }
+            pthread_mutex_unlock(&g_vfs_mtx);
+
+            if (cached[0]) {
+                snprintf(out_abs, out_cap, "%s", cached);
+                return 1;
+            }
+
+            char extras_dir[1024], target_path[1280] = {0};
+            if (root_dir && root_dir[0] &&
+                resolve_vfs_path_internal(root_dir, "extras", 1, extras_dir, sizeof(extras_dir))) {
+                snprintf(target_path, sizeof(target_path), "%s/.zl_merged_resources_extra.xml", extras_dir);
+            } else if (ud_dir[0] && is_dir_path(ud_dir)) {
+                snprintf(target_path, sizeof(target_path), "%s/.zl_merged_resources_extra.xml", ud_dir);
+            } else {
+                snprintf(target_path, sizeof(target_path), "%s/.zl_merged_resources_extra.xml", patch_dir);
+            }
+
+            if (zl_merge_resources_extra_files(patch_rxml, mod_rxml, target_path)) {
+                pthread_mutex_lock(&g_vfs_mtx);
+                snprintf(g_merged_rxml_path, sizeof(g_merged_rxml_path), "%s", target_path);
+                pthread_mutex_unlock(&g_vfs_mtx);
+                snprintf(out_abs, out_cap, "%s", target_path);
+                return 1;
+            }
+        }
+    }
+
     const char *order[3];
     if (is_patch_priority_rel(rel)) {
         order[0] = patch_dir;
@@ -358,6 +455,12 @@ static int resolve_multi_layer(const char *root_dir, const char *rel_path, int w
             resolve_vfs_path_internal(order[i], rel, want_dir, out_abs, out_cap)) {
             return 1;
         }
+        /* After checking Mod layer (order[0] == mod_dir), hide Vanilla legacy .jpg/.gif or stale _<stem> masks
+         * whenever the Mod overrides that asset with a native-alpha .png/.webp. */
+        if (!want_dir && i == 0 && order[0] == mod_dir &&
+            mod_suppresses_legacy_sibling(mod_dir, rel)) {
+            return 0;
+        }
     }
     return 0;
 }
@@ -370,11 +473,23 @@ int zc_vfs_resolve_write_path(const char *root_dir, const char *rel_path, char *
         return 0;
     }
 
-    char patch_dir[1024], ud_dir[1024];
+    char mod_dir[1024], patch_dir[1024], ud_dir[1024];
     pthread_mutex_lock(&g_vfs_mtx);
+    snprintf(mod_dir, sizeof(mod_dir), "%s", g_overlay_mod);
     snprintf(patch_dir, sizeof(patch_dir), "%s", g_overlay_patch);
     snprintf(ud_dir, sizeof(ud_dir), "%s", g_overlay_userdata);
     pthread_mutex_unlock(&g_vfs_mtx);
+
+    if (strcasecmp(rel, "cached_images") == 0 || ci_starts_with_local(rel, "cached_images/")) {
+        if (mod_dir[0]) {
+            snprintf(out_abs, out_cap, "%s/%s", mod_dir, rel);
+            return 1;
+        }
+        if (root_dir && root_dir[0]) {
+            snprintf(out_abs, out_cap, "%s/%s", root_dir, rel);
+            return 1;
+        }
+    }
 
     if (ud_dir[0]) {
         if (strcasecmp(rel, "userdata") == 0) {

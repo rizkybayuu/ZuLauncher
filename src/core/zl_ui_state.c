@@ -305,6 +305,14 @@ static bool is_compleluxe_patch_name(const char *name) {
     return str_icontains(name, "compleluxe");
 }
 
+static bool is_zuluxer_mod_name(const char *name) {
+    return str_icontains(name, "luxor") || str_icontains(name, "zuluxer");
+}
+
+static bool is_zuluxer_patch_name(const char *name) {
+    return str_icontains(name, "zuluxer") || str_icontains(name, "luxor");
+}
+
 static const char *find_compleluxe_patch_name(const ZlUiState *st) {
     if (!st) return NULL;
     if (st->cfg.selected_patch[0] && is_compleluxe_patch_name(st->cfg.selected_patch)) {
@@ -326,11 +334,42 @@ static const char *find_compleluxe_patch_name(const ZlUiState *st) {
     return NULL;
 }
 
+static const char *find_zuluxer_patch_name(const ZlUiState *st) {
+    if (!st) return NULL;
+    if (st->cfg.selected_patch[0] && is_zuluxer_patch_name(st->cfg.selected_patch)) {
+        for (int i = 0; i < st->catalog.patch_count; ++i) {
+            if (strcmp(st->catalog.patches[i].name, st->cfg.selected_patch) == 0) {
+                return st->catalog.patches[i].name;
+            }
+        }
+    }
+    for (int i = 0; i < st->catalog.patch_count; ++i) {
+        if (zl_stricmp(st->catalog.patches[i].name, "ZuLuxer") == 0) return st->catalog.patches[i].name;
+    }
+    for (int i = 0; i < st->catalog.patch_count; ++i) {
+        if (is_zuluxer_patch_name(st->catalog.patches[i].name)) return st->catalog.patches[i].name;
+    }
+    return NULL;
+}
+
+static bool patch_matches_selected_mod_lock(const ZlUiState *st, const char *patch_name) {
+    if (!st || !st->cfg.selected_mod[0] || !patch_name || !patch_name[0]) return false;
+    if (is_compleluxe_mod_name(st->cfg.selected_mod)) return is_compleluxe_patch_name(patch_name);
+    if (is_zuluxer_mod_name(st->cfg.selected_mod)) return is_zuluxer_patch_name(patch_name);
+    return false;
+}
+
+static const char *required_patch_label_for_mod(const ZlUiState *st) {
+    if (!st || !st->cfg.selected_mod[0]) return "required patch";
+    if (is_zuluxer_mod_name(st->cfg.selected_mod)) return "ZuLuxer";
+    return "ZuCompleluxe";
+}
+
 static bool is_patch_locked_by_mod(const ZlUiState *st) {
-    if (!st) return false;
-    return st->cfg.selected_mod[0] != '\0' &&
-           is_compleluxe_mod_name(st->cfg.selected_mod) &&
-           find_compleluxe_patch_name(st) != NULL;
+    if (!st || !st->cfg.selected_mod[0]) return false;
+    if (is_compleluxe_mod_name(st->cfg.selected_mod) && find_compleluxe_patch_name(st) != NULL) return true;
+    if (is_zuluxer_mod_name(st->cfg.selected_mod) && find_zuluxer_patch_name(st) != NULL) return true;
+    return false;
 }
 
 static bool has_any_compleluxe_installed(const ZlUiState *st) {
@@ -381,6 +420,13 @@ void zl_ui_refresh(ZlUiState *st) {
                 snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", req_p);
             }
         }
+    } else if (st->cfg.selected_mod[0] && is_zuluxer_mod_name(st->cfg.selected_mod)) {
+        if (!st->cfg.selected_patch[0] || !is_zuluxer_patch_name(st->cfg.selected_patch)) {
+            const char *req_p = find_zuluxer_patch_name(st);
+            if (req_p) {
+                snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", req_p);
+            }
+        }
     }
     sync_mods_mode_from_selection(st);
 
@@ -424,11 +470,21 @@ void zl_ui_set_game_dir(ZlUiState *st, const char *dir_path) {
             zl_ui_push_log(st, "[WARN] Selected folder is not a valid Zuma Deluxe directory.");
         }
     } else if (st->report.state == ZL_STATE_PATCHED_FULL) {
-        zl_ui_push_log(st, "[INFO] Zuma Compleluxe root detected. Click 'Separate into extras/' to clean ./ back to Vanilla.");
+        if (st->report.is_zuluxer) {
+            zl_ui_push_log(st, "[INFO] Zuma Luxor Enhanced (ZuLuxer) root detected. Click 'Separate into extras/' to clean ./ back to Vanilla.");
+        } else {
+            zl_ui_push_log(st, "[INFO] Zuma Compleluxe root detected. Click 'Separate into extras/' to clean ./ back to Vanilla.");
+        }
     } else if (st->report.state == ZL_STATE_PATCHED_ONLY) {
-        zl_ui_push_log(st, "[INFO] ZuCompleluxe patch-only root detected. Click 'Separate into extras/' to isolate.");
+        if (st->report.is_zuluxer) {
+            zl_ui_push_log(st, "[INFO] ZuLuxer patch-only root detected. Click 'Separate into extras/' to isolate.");
+        } else {
+            zl_ui_push_log(st, "[INFO] ZuCompleluxe patch-only root detected. Click 'Separate into extras/' to isolate.");
+        }
     } else if (st->report.state == ZL_STATE_RESIDUAL_DIRTY) {
-        zl_ui_push_log(st, "[WARN] Residual Compleluxe files found in ./. Click 'Clean Residual' to tidy root.");
+        zl_ui_push_log(st, st->report.is_zuluxer
+            ? "[WARN] Residual ZuLuxer files found in ./. Click 'Clean Residual' to tidy root."
+            : "[WARN] Residual Compleluxe files found in ./. Click 'Clean Residual' to tidy root.");
     } else if (st->report.state == ZL_STATE_MISSING_ASSETS) {
         char msg[256];
         snprintf(msg, sizeof(msg), "[WARN] Missing %d required vanilla Zuma asset(s): %s",
@@ -1291,7 +1347,10 @@ static void on_click_patch_none(Clay_ElementId id, Clay_PointerData pd, void *ud
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy && st->cfg.selected_patch[0]) {
         if (is_patch_locked_by_mod(st)) {
-            zl_ui_push_log(st, "[INFO] Required by Zuma Compleluxe. Deselect Zuma Compleluxe first.");
+            char msg[256];
+            snprintf(msg, sizeof(msg), "[INFO] Required by %s. Deselect %s first.",
+                     st->cfg.selected_mod, st->cfg.selected_mod);
+            zl_ui_push_log(st, msg);
             return;
         }
         st->open_menu = 0;
@@ -1313,6 +1372,48 @@ static ZlRowCtx s_mod_row_ctx[ZL_MAX_ITEMS];
 static ZlRowCtx s_patch_row_ctx[ZL_MAX_ITEMS];
 static ZlRowCtx s_feat_row_ctx[ZL_MAX_FEATURED];
 
+static void on_click_zlx_src_online(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st && !st->busy) {
+        st->zlx_opts.from_local_file = false;
+    }
+}
+static void on_click_zlx_src_local(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st && !st->busy) {
+        st->zlx_opts.from_local_file = true;
+        st->pending_action = ZL_ACTION_PICK_ZULUXER_LOCAL_FILE;
+    }
+}
+static void on_click_zlx_pick_luxor_dir(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st && !st->busy) {
+        st->pending_action = ZL_ACTION_PICK_LUXOR_DIR;
+    }
+}
+static void on_click_zlx_pick_luxor_mjz(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st && !st->busy) {
+        st->pending_action = ZL_ACTION_PICK_LUXOR_MJZ;
+    }
+}
+static void on_click_zlx_install_go(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id; ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st && !st->busy) {
+        char mjz_p[ZL_PATH_MAX], err[192];
+        if (!zl_validate_luxor_source(st->zlx_opts.luxor_path, mjz_p, sizeof(mjz_p), err, sizeof(err))) {
+            return;
+        }
+        if (st->zlx_opts.from_local_file && !st->zlx_opts.local_pkg_path[0]) {
+            return;
+        }
+        st->zlx_opts.is_zuluxer = true;
+        st->zlx_opts.full_game = true;
+        st->modal = ZL_MODAL_NONE;
+        st->pending_action = ZL_ACTION_RUN_ZULUXER_INSTALL;
+    }
+}
+
 static void on_click_featured_action(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlRowCtx *rc = (ZlRowCtx *)ud;
@@ -1328,6 +1429,20 @@ static void on_click_featured_action(Clay_ElementId id, Clay_PointerData pd, voi
         st->open_zc_combo = 0;
         sync_local_pkg_autodetect(st);
         st->modal = ZL_MODAL_ZC_INSTALL;
+    } else if (zl_stricmp(e->id, "zuluxer") == 0) {
+        st->zlx_opts.is_zuluxer = true;
+        st->zlx_opts.full_game = true;
+        if (!st->zlx_opts.local_pkg_path[0]) {
+            char cand[ZL_PATH_MAX];
+            if (st->game_root[0]) {
+                zl_path_join(cand, sizeof(cand), st->game_root, "ZuLuxer.AppImage");
+                if (zl_file_exists(cand)) {
+                    snprintf(st->zlx_opts.local_pkg_path, sizeof(st->zlx_opts.local_pkg_path), "%s", cand);
+                    st->zlx_opts.from_local_file = true;
+                }
+            }
+        }
+        st->modal = ZL_MODAL_ZULUXER_INSTALL;
     } else if (e->kind == ZL_FEAT_WEB) {
         if (e->homepage_url[0]) {
             snprintf(st->pending_url, sizeof(st->pending_url), "%s", e->homepage_url);
@@ -1373,6 +1488,14 @@ static void on_click_mod_item(Clay_ElementId id, Clay_PointerData pd, void *ud) 
                 snprintf(msg, sizeof(msg), "[SELECT] Mod: %s (locked required Patch: %s).", nm, req_p);
                 zl_ui_push_log(st, msg);
             }
+        } else if (is_zuluxer_mod_name(nm)) {
+            const char *req_p = find_zuluxer_patch_name(st);
+            if (req_p) {
+                snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", req_p);
+                char msg[256];
+                snprintf(msg, sizeof(msg), "[SELECT] Mod: %s (locked required Patch: %s).", nm, req_p);
+                zl_ui_push_log(st, msg);
+            }
         }
         zl_config_save(st->game_root, &st->cfg);
     }
@@ -1389,9 +1512,10 @@ static void on_click_patch_item(Clay_ElementId id, Clay_PointerData pd, void *ud
         bool locked = is_patch_locked_by_mod(st);
         st->open_menu = 0;
         if (st->mods_mode && strcmp(st->cfg.selected_patch, nm) == 0) {
-            if (locked && is_compleluxe_patch_name(nm)) {
+            if (locked && patch_matches_selected_mod_lock(st, nm)) {
                 char msg[256];
-                snprintf(msg, sizeof(msg), "[INFO] Patch '%s' is required by Zuma Compleluxe. Deselect Zuma Compleluxe first.", nm);
+                snprintf(msg, sizeof(msg), "[INFO] Patch '%s' is required by %s. Deselect %s first.",
+                         nm, st->cfg.selected_mod, st->cfg.selected_mod);
                 zl_ui_push_log(st, msg);
                 return;
             }
@@ -1407,8 +1531,11 @@ static void on_click_patch_item(Clay_ElementId id, Clay_PointerData pd, void *ud
             zl_ui_push_log(st, msg);
             return;
         }
-        if (locked && !is_compleluxe_patch_name(nm)) {
-            zl_ui_push_log(st, "[INFO] Zuma Compleluxe requires a ZuCompleluxe patch. Deselect Zuma Compleluxe first.");
+        if (locked && !patch_matches_selected_mod_lock(st, nm)) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "[INFO] %s requires a %s patch. Deselect %s first.",
+                     st->cfg.selected_mod, required_patch_label_for_mod(st), st->cfg.selected_mod);
+            zl_ui_push_log(st, msg);
             return;
         }
         snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", nm);
@@ -1457,7 +1584,10 @@ static void on_click_del_patch(Clay_ElementId id, Clay_PointerData pd, void *ud)
         ZlUiState *st = rc->st;
         const char *nm = st->catalog.patches[rc->index].name;
         if (is_patch_locked_by_mod(st) && strcmp(st->cfg.selected_patch, nm) == 0) {
-            zl_ui_push_log(st, "[INFO] Required by Zuma Compleluxe. Deselect Zuma Compleluxe first.");
+            char msg[256];
+            snprintf(msg, sizeof(msg), "[INFO] Required by %s. Deselect %s first.",
+                     st->cfg.selected_mod, st->cfg.selected_mod);
+            zl_ui_push_log(st, msg);
             return;
         }
         open_remove_safeguard_or_delete(st, 1, nm);
@@ -2047,6 +2177,16 @@ static void on_click_launch(Clay_ElementId id, Clay_PointerData pd, void *ud) {
                     zl_ui_push_log(st, "[AUTO] Auto-enabled ZuCompleluxe patch required by this mod.");
                 } else {
                     zl_ui_push_log(st, "[WARN] Selected mod uses ZuCompleluxe levels.xml syntax! Install ZuCompleluxe patch first.");
+                    return;
+                }
+            } else if (zl_mod_requires_zuluxer(mod_dir)) {
+                const char *picked_patch = find_zuluxer_patch_name(st);
+                if (picked_patch) {
+                    snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", picked_patch);
+                    zl_config_save(st->game_root, &st->cfg);
+                    zl_ui_push_log(st, "[AUTO] Auto-enabled ZuLuxer patch required by this mod.");
+                } else {
+                    zl_ui_push_log(st, "[WARN] Selected mod requires ZuLuxer patch! Install/separate ZuLuxer first.");
                     return;
                 }
             }
@@ -2713,6 +2853,10 @@ bool zl_ui_get_modal_spec(const ZlUiState *st, int *out_kind, char *out_title, s
             ttl = "Install ZuCompleluxe / Zuma Compleluxe";
             w = 560; h = 340;
             break;
+        case ZL_MODAL_ZULUXER_INSTALL:
+            ttl = "Install ZuLuxer / Zuma Luxor Enhanced";
+            w = 560; h = 340;
+            break;
         case ZL_MODAL_GITHUB:
             ttl = "Connect to GitHub";
             w = 540; h = 280;
@@ -3074,6 +3218,117 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                          88.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
             build_zc_btn("BtnModInstallOk", 0, "Install into extras/", ZL_BTN_PRIMARY_GREEN, true,
                          146.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_mod_confirm_install, st);
+        }
+    } else if (st->modal == ZL_MODAL_ZULUXER_INSTALL) {
+        static char s_zlx_src_note[320];
+        static char s_zlx_mjz_note[320];
+        bool use_local = st->zlx_opts.from_local_file;
+        char mjz_p[ZL_PATH_MAX], mjz_err[192];
+        bool mjz_ok = zl_validate_luxor_source(st->zlx_opts.luxor_path, mjz_p, sizeof(mjz_p), mjz_err, sizeof(mjz_err));
+        bool can_go = mjz_ok && (!use_local || st->zlx_opts.local_pkg_path[0] != '\0');
+
+        if (use_local) {
+            if (st->zlx_opts.local_pkg_path[0]) {
+                snprintf(s_zlx_src_note, sizeof(s_zlx_src_note), "Local: %s", zl_path_basename(st->zlx_opts.local_pkg_path));
+            } else {
+                snprintf(s_zlx_src_note, sizeof(s_zlx_src_note), "Click 'Local File...' to choose ZuLuxer.AppImage / .zip / .exe");
+            }
+        } else {
+            snprintf(s_zlx_src_note, sizeof(s_zlx_src_note), "Online: latest public ZuLuxer release (GitHub / GitLab).");
+        }
+        snprintf(s_zlx_mjz_note, sizeof(s_zlx_mjz_note), "%s",
+                 mjz_err[0] ? mjz_err : "Select Luxor folder or data.mjz file.");
+
+        CLAY(CLAY_ID("ZLXHdrModal"), {
+            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .childGap = 2 }
+        }) {
+            CLAY_TEXT(CLAY_STRING("Install ZuLuxer / Zuma Luxor Enhanced"), CLAY_TEXT_CONFIG({
+                .fontId = 4, .fontSize = 15, .textColor = c_col(pal->text_primary)
+            }));
+            CLAY_TEXT(CLAY_STRING("Synthesizes Luxor assets from your legal data.mjz inside isolated staging."),
+                      CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+        }
+
+        CLAY(CLAY_ID("ZLXEditorBox"), {
+            .layout = {
+                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                .padding = { 12, 12, 10, 10 },
+                .childGap = 8
+            },
+            .backgroundColor = c_col(pal->card_bg),
+            .cornerRadius = CLAY_CORNER_RADIUS(6),
+            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
+        }) {
+            CLAY_TEXT(CLAY_STRING("ZULUXER & LUXOR DATA.MJZ CONFIGURATION"), CLAY_TEXT_CONFIG({
+                .fontId = 1, .fontSize = 11, .textColor = c_col(pal->text_accent_blue)
+            }));
+            CLAY(CLAY_ID("ZLXEdSep"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
+                .backgroundColor = c_col(pal->card_border)
+            }) {}
+
+            CLAY(CLAY_ID("ZLXRowSrc"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+            }) {
+                CLAY(CLAY_ID("ZLXLblSrc"), { .layout = { .sizing = { CLAY_SIZING_FIXED(104), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+                    CLAY_TEXT(CLAY_STRING("Package:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                }
+                build_zc_btn("BtnZlxSrcNet", 0, "Online Latest", !use_local ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
+                             true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zlx_src_online, st);
+                build_zc_btn("BtnZlxSrcLoc", 0, "Local File...", use_local ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
+                             true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zlx_src_local, st);
+            }
+
+            CLAY(CLAY_ID("ZLXSrcInfoBox"), {
+                .layout = {
+                    .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(22) },
+                    .padding = { 8, 8, 0, 0 },
+                    .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
+                },
+                .backgroundColor = c_col(dir_box_bg),
+                .cornerRadius = CLAY_CORNER_RADIUS(4),
+                .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
+            }) {
+                CLAY_TEXT(c_str(s_zlx_src_note), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+            }
+
+            CLAY(CLAY_ID("ZLXRowMjz"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+            }) {
+                CLAY(CLAY_ID("ZLXLblMjz"), { .layout = { .sizing = { CLAY_SIZING_FIXED(104), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+                    CLAY_TEXT(CLAY_STRING("Luxor Source:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                }
+                build_zc_btn("BtnZlxPickDir", 0, "Luxor Folder...", ZL_BTN_NEUTRAL,
+                             true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zlx_pick_luxor_dir, st);
+                build_zc_btn("BtnZlxPickMjz", 0, "data.mjz File...", ZL_BTN_NEUTRAL,
+                             true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zlx_pick_luxor_mjz, st);
+            }
+
+            CLAY(CLAY_ID("ZLXMjzInfoBox"), {
+                .layout = {
+                    .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(22) },
+                    .padding = { 8, 8, 0, 0 },
+                    .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
+                },
+                .backgroundColor = c_col(dir_box_bg),
+                .cornerRadius = CLAY_CORNER_RADIUS(4),
+                .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(mjz_ok ? 0x22C55EFFu : 0xD97706FFu) }
+            }) {
+                CLAY_TEXT(c_str(s_zlx_mjz_note), CLAY_TEXT_CONFIG({
+                    .fontId = 0, .fontSize = 11,
+                    .textColor = c_col(mjz_ok ? 0x22C55EFFu : 0xF59E0BFFu),
+                    .wrapMode = CLAY_TEXT_WRAP_NONE
+                }));
+            }
+        }
+
+        CLAY(CLAY_ID("ZLXFooter"), {
+            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8, .childAlignment = { .x = CLAY_ALIGN_X_RIGHT, .y = CLAY_ALIGN_Y_CENTER } }
+        }) {
+            build_zc_btn("BtnZlxCancel", 0, "Cancel", ZL_BTN_NEUTRAL, true, 90.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
+            build_zc_btn("BtnZlxInstall", 0, "Install ZuLuxer", can_go ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
+                         can_go, 148.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_zlx_install_go, st);
         }
     } else if (st->modal == ZL_MODAL_ZC_INSTALL) {
         static char s_src_note[320];
@@ -5118,7 +5373,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                                 .wrapMode = CLAY_TEXT_WRAP_NONE
                                             }));
                                         }
-                                        bool row_locked = patch_locked && sel && is_compleluxe_patch_name(it->name);
+                                        bool row_locked = patch_locked && sel && patch_matches_selected_mod_lock(st, it->name);
                                         if (row_locked) {
                                             CLAY(CLAY_IDI("PatchReqBadge", (uint32_t)i), {
                                                 .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(17) }, .padding = { 6, 6, 0, 0 }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },

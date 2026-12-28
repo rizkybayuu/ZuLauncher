@@ -48,6 +48,8 @@ typedef struct {
     bool          has_extras_dir;
     bool          has_residual_files;
     bool          has_compleluxe_levels_xml;
+    bool          has_zuluxer_levels_xml;
+    bool          is_zuluxer;
     bool          has_zumatest_log;
     bool          is_lite_patched;
     int           missing_count;
@@ -74,6 +76,9 @@ bool zl_pe_inspect_exe(const char *exe_path, bool *out_patched, bool *out_steam,
 
 /* Helper: checks whether a mod's levels/levels.xml uses ZuCompleluxe-only syntax (<Variant, colorramp, opacity, blend). */
 bool zl_mod_requires_zucompleluxe(const char *mod_dir);
+
+/* Helper: checks whether a mod is Zuma Luxor Enhanced / requires ZuLuxer (zumaluxorport / 7-color Luxor). */
+bool zl_mod_requires_zuluxer(const char *mod_dir);
 
 #ifdef __cplusplus
 }

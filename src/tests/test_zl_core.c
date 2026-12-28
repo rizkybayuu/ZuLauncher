@@ -6,12 +6,14 @@
 #include "zl_migrator.h"
 #include "zl_mod_installer.h"
 #include "zl_repo_auth.h"
+#include "zl_res_merge.h"
 #include "zl_stage_win.h"
 #include "zl_updater.h"
 #include "zl_validator.h"
 #include "zl_version.h"
 #include "zl_zc_installer.h"
 #include "zl_zip.h"
+#include "zc_vfs.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -236,10 +238,12 @@ int main(void) {
     assert(vr.state == ZL_STATE_VANILLA);
     ZlExtrasCatalog cat;
     zl_extras_scan(po_dir, &cat);
-    printf("[TEST 3] Patch-Only migrated: mods=%d patches=%d\n", cat.mod_count, cat.patch_count);
+    printf("[TEST 3] Patch-Only migrated (pure-engine contract): mods=%d patches=%d\n", cat.mod_count, cat.patch_count);
     assert(cat.mod_count == 0 && cat.patch_count == 1);
-    zl_path_join(del_p, sizeof(del_p), po_dir, "extras/patch/ZuCompleluxe/images/baBallOrange.gif");
+    zl_path_join(del_p, sizeof(del_p), po_dir, "extras/patch/ZuCompleluxe/modules/zumadllchecker.dll");
     assert(zl_file_exists(del_p));
+    zl_path_join(del_p, sizeof(del_p), po_dir, "extras/patch/ZuCompleluxe/images/baBallOrange.gif");
+    assert(!zl_file_exists(del_p));
     zl_path_join(del_p, sizeof(del_p), po_dir, "images/baBallOrange.gif");
     assert(!zl_file_exists(del_p));
 
@@ -372,7 +376,7 @@ int main(void) {
     assert(cat.mod_count == 2);
     printf("[TEST 5c] TAR.GZ built-in extractor & cleanup passed.\n");
 
-    /* 6. Staging Overlay Priority (Mod > Patch > Vanilla) & Userdata Isolation */
+    /* 6. Staging Overlay Priority (Mod > Patch > Vanilla), Pure-Engine Prune & Userdata Isolation */
     zl_path_join(del_p, sizeof(del_p), po_dir, "extras/patch/ZuCompleluxe/images/mmscreen.jpg");
     assert(zl_write_bytes(del_p, "PATCH_IMG", 9));
     ZlConfig cfg;
@@ -383,6 +387,9 @@ int main(void) {
 
     ZlLaunchPlan plan;
     assert(zl_prepare_launch_plan(po_dir, &vr, &cfg, &plan, log_cb, NULL));
+    /* Staging automatically prunes forbidden images/ from extras/patch/ZuCompleluxe/ */
+    zl_path_join(del_p, sizeof(del_p), po_dir, "extras/patch/ZuCompleluxe/images");
+    assert(!zl_dir_exists(del_p));
     zl_path_join(del_p, sizeof(del_p), plan.runtime_dir, "images/mmscreen.jpg");
     uint8_t *rd = NULL; size_t rsz = 0;
     assert(zl_read_file_alloc(del_p, &rd, &rsz, 1024));
@@ -681,6 +688,648 @@ int main(void) {
         assert(!c2.warn_perm[ZL_SAFE_MOD_WITHOUT_PATCH] && c2.warn_perm[ZL_SAFE_SHARE_SAVES]);
         assert(c2.warn_perm[ZL_SAFE_SOUND_ALERTS]);
         printf("[TEST 11] System Default theme, behavior flags & safeguard INI round-trip PASSED!\n");
+    }
+
+    /* 12. Delta-only resources_extra.xml merge, MM_BUTTON strip/extract, staging & VFS merge */
+    {
+        const char *patch_delta =
+            "<?xml version=\"1.0\"?>\r\n"
+            "<ResourceManifest>\r\n"
+            "<Resources id=\"Register\">\r\n"
+            "<SetDefaults path=\"images\" idprefix=\"IMAGE_\" />\r\n"
+            "<Image id=\"DIALOG_BUTTON_LOCKED\" path=\"DialogButtonLocked\" requires=\"zumatestingkit.dll\" />\r\n"
+            "</Resources>\r\n"
+            "<Resources id=\"AdventureScreen\">\r\n"
+            "<SetDefaults path=\"images\" idprefix=\"IMAGE_\" />\r\n"
+            "<Image id=\"ADVTEMPLE5\" path=\"advtemple5\" alphaimage=\"_advtemple5\" requires=\"zumatestingkit.dll\" />\r\n"
+            "<Image id=\"ADVDOOR5\" path=\"advdoor5\" cols=\"3\" requires=\"zumatestingkit.dll\" />\r\n"
+            "</Resources>\r\n"
+            "<Resources id=\"LoadingThread\" requires=\"zumaextracolor.dll\">\r\n"
+            "<SetDefaults path=\"images\" idprefix=\"IMAGE_\" />\r\n"
+            "<Image id=\"ORANGE_BALL\" path=\"baBallOrange\" alphagrid=\"_ballalpha\" rows=\"50\" />\r\n"
+            "<Image id=\"NEXT_BALL\" path=\"baDotz_extra\" cols=\"12\" />\r\n"
+            "</Resources>\r\n"
+            "</ResourceManifest>\r\n";
+
+        const char *mod_delta =
+            "<?xml version=\"1.0\"?>\r\n"
+            "<ResourceManifest>\r\n"
+            "<Resources id=\"MainMenu\">\r\n"
+            "<SetDefaults path=\"images\" idprefix=\"IMAGE_\" />\r\n"
+            "<Image id=\"MM_BUTTON\" path=\"mmbutton\" cols=\"7\" requires=\"zumareshandler.dll\" />\r\n"
+            "<Image id=\"MM_BUTTON_TRIGGER\" path=\"mmbutton_trigger\" cols=\"3\" requires=\"zumareshandler.dll\" />\r\n"
+            "</Resources>\r\n"
+            "<Resources id=\"AdventureScreen\">\r\n"
+            "<SetDefaults path=\"images\" idprefix=\"IMAGE_\" />\r\n"
+            "<Image id=\"ADVTEMPLE5\" path=\"advtemple5_custom\" alphaimage=\"_advtemple5\" />\r\n"
+            "</Resources>\r\n"
+            "<Resources id=\"LoadingThread\">\r\n"
+            "<SetDefaults path=\"images\" idprefix=\"IMAGE_\" />\r\n"
+            "<Image id=\"MOD_CUSTOM_FX\" path=\"mod_fx\" />\r\n"
+            "</Resources>\r\n"
+            "</ResourceManifest>\r\n";
+
+        /* 12a. Direct delta merge */
+        char *merged = NULL;
+        size_t merged_len = 0;
+        assert(zl_merge_resources_extra_xml(patch_delta, strlen(patch_delta),
+                                            mod_delta, strlen(mod_delta),
+                                            &merged, &merged_len));
+        assert(merged != NULL && merged_len > 0);
+        assert(strstr(merged, "DIALOG_BUTTON_LOCKED") != NULL);
+        assert(strstr(merged, "ADVDOOR5") != NULL);
+        assert(strstr(merged, "MM_BUTTON") != NULL);
+        assert(strstr(merged, "MM_BUTTON_TRIGGER") != NULL);
+        /* Mod overrides ADVTEMPLE5 cleanly with zero duplicate IDs */
+        const char *adv5 = strstr(merged, "id=\"ADVTEMPLE5\"");
+        assert(adv5 != NULL);
+        assert(strstr(adv5, "advtemple5_custom") != NULL);
+        assert(strstr(adv5 + 15, "id=\"ADVTEMPLE5\"") == NULL);
+        /* LoadingThread mixed requires: group tag drops requires, ORANGE_BALL keeps it, MOD_CUSTOM_FX does not inherit it */
+        assert(strstr(merged, "<Resources id=\"LoadingThread\">") != NULL);
+        const char *ob = strstr(merged, "id=\"ORANGE_BALL\"");
+        assert(ob != NULL);
+        const char *ob_end = strchr(ob, '>');
+        assert(ob_end != NULL);
+        char ob_line[256] = {0};
+        size_t ob_n = (size_t)(ob_end - ob + 1);
+        if (ob_n >= sizeof(ob_line)) ob_n = sizeof(ob_line) - 1;
+        memcpy(ob_line, ob, ob_n);
+        assert(strstr(ob_line, "requires=\"zumaextracolor.dll\"") != NULL);
+
+        const char *mf = strstr(merged, "id=\"MOD_CUSTOM_FX\"");
+        assert(mf != NULL);
+        const char *mf_end = strchr(mf, '>');
+        assert(mf_end != NULL);
+        char mf_line[256] = {0};
+        size_t mf_n = (size_t)(mf_end - mf + 1);
+        if (mf_n >= sizeof(mf_line)) mf_n = sizeof(mf_line) - 1;
+        memcpy(mf_line, mf, mf_n);
+        assert(strstr(mf_line, "zumaextracolor.dll") == NULL);
+
+        /* 12b. Strip & extract MM_BUTTON */
+        char *stripped = NULL;
+        size_t stripped_len = 0;
+        assert(zl_strip_mmbutton_from_resources_extra(merged, merged_len, &stripped, &stripped_len));
+        assert(strstr(stripped, "MM_BUTTON") == NULL);
+        assert(strstr(stripped, "MM_BUTTON_TRIGGER") == NULL);
+        /* Empty MainMenu group must be pruned */
+        assert(strstr(stripped, "id=\"MainMenu\"") == NULL);
+        assert(strstr(stripped, "ORANGE_BALL") != NULL);
+        free(stripped);
+
+        char *extracted = NULL;
+        size_t extracted_len = 0;
+        assert(zl_extract_mmbutton_delta_xml(merged, merged_len, &extracted, &extracted_len));
+        assert(strstr(extracted, "id=\"MainMenu\"") != NULL);
+        assert(strstr(extracted, "MM_BUTTON") != NULL);
+        assert(strstr(extracted, "MM_BUTTON_TRIGGER") != NULL);
+        assert(strstr(extracted, "ORANGE_BALL") == NULL);
+        assert(strstr(extracted, "ADVDOOR5") == NULL);
+        free(extracted);
+        free(merged);
+
+        /* 12c. Win32 staging merges Patch + Mod resources_extra.xml without mutating Mod original */
+        char stg_root[ZL_PATH_MAX], stg_exe[ZL_PATH_MAX], stg_prop[ZL_PATH_MAX];
+        char stg_levels[ZL_PATH_MAX], stg_patch[ZL_PATH_MAX], stg_mod[ZL_PATH_MAX], p_tmp[ZL_PATH_MAX];
+        zl_path_join(stg_root, sizeof(stg_root), root_tmp, "merge_stage_root");
+        zl_path_join(stg_prop, sizeof(stg_prop), stg_root, "properties");
+        assert(zl_mkdir_p(stg_prop));
+        zl_path_join(stg_exe, sizeof(stg_exe), stg_root, "Zuma.exe");
+        assert(write_synthetic_exe(stg_exe, false));
+        zl_path_join(stg_levels, sizeof(stg_levels), stg_root, "levels");
+        assert(zl_mkdir_p(stg_levels));
+        zl_path_join(p_tmp, sizeof(p_tmp), stg_levels, "levels.xml");
+        assert(zl_write_bytes(p_tmp, "<Levels />", 10));
+        zl_path_join(p_tmp, sizeof(p_tmp), stg_prop, "resources.xml");
+        assert(zl_write_bytes(p_tmp, "<ResourceManifest></ResourceManifest>", 37));
+
+        zl_path_join(stg_patch, sizeof(stg_patch), stg_root, "extras/patch/ZuCompleluxe/properties");
+        assert(zl_mkdir_p(stg_patch));
+        zl_path_join(p_tmp, sizeof(p_tmp), stg_patch, "resources_extra.xml");
+        assert(zl_write_bytes(p_tmp, patch_delta, strlen(patch_delta)));
+
+        zl_path_join(stg_mod, sizeof(stg_mod), stg_root, "extras/mods/FullGame/properties");
+        assert(zl_mkdir_p(stg_mod));
+        char mod_orig_xml[ZL_PATH_MAX];
+        zl_path_join(mod_orig_xml, sizeof(mod_orig_xml), stg_mod, "resources_extra.xml");
+        assert(zl_write_bytes(mod_orig_xml, mod_delta, strlen(mod_delta)));
+
+        ZlValidationReport rep;
+        zl_validate_zuma_dir(stg_root, &rep);
+        /* Synthetic stub lacks music/sounds/images; force VANILLA state to test staging overlay merge */
+        rep.state = ZL_STATE_VANILLA;
+        ZlConfig mcfg;
+        zl_config_defaults(&mcfg);
+        snprintf(mcfg.selected_patch, sizeof(mcfg.selected_patch), "ZuCompleluxe");
+        snprintf(mcfg.selected_mod, sizeof(mcfg.selected_mod), "FullGame");
+        ZlLaunchPlan plan;
+        assert(zl_prepare_launch_plan(stg_root, &rep, &mcfg, &plan, log_cb, NULL));
+        assert(plan.use_staging);
+
+        char rt_xml[ZL_PATH_MAX];
+        zl_path_join(rt_xml, sizeof(rt_xml), plan.runtime_dir, "properties/resources_extra.xml");
+        uint8_t *rt_bytes = NULL, *mod_after = NULL;
+        size_t rt_len = 0, mod_after_len = 0;
+        assert(zl_read_file_alloc(rt_xml, &rt_bytes, &rt_len, 1024u * 1024u));
+        assert(strstr((const char *)rt_bytes, "ORANGE_BALL") != NULL);
+        assert(strstr((const char *)rt_bytes, "MM_BUTTON") != NULL);
+        assert(strstr((const char *)rt_bytes, "advtemple5_custom") != NULL);
+        free(rt_bytes);
+        /* Verify Mod's original file was NOT overwritten through hardlink */
+        assert(zl_read_file_alloc(mod_orig_xml, &mod_after, &mod_after_len, 1024u * 1024u));
+        assert(mod_after_len == strlen(mod_delta));
+        assert(memcmp(mod_after, mod_delta, mod_after_len) == 0);
+        free(mod_after);
+        zl_finish_launch_plan(&plan, log_cb, NULL);
+
+        /* 12d. POSIX VFS merges Patch + Mod resources_extra.xml and cleans up on clear */
+        char vfs_patch_dir[ZL_PATH_MAX], vfs_mod_dir[ZL_PATH_MAX], vfs_out[1024];
+        zl_path_join(vfs_patch_dir, sizeof(vfs_patch_dir), stg_root, "extras/patch/ZuCompleluxe");
+        zl_path_join(vfs_mod_dir, sizeof(vfs_mod_dir), stg_root, "extras/mods/FullGame");
+        zc_vfs_set_overlay_layers(vfs_mod_dir, vfs_patch_dir, "");
+        assert(zc_vfs_resolve_file(stg_root, "properties/resources_extra.xml", vfs_out, sizeof(vfs_out)) == 1);
+        uint8_t *vfs_bytes = NULL;
+        size_t vfs_len = 0;
+        assert(zl_read_file_alloc(vfs_out, &vfs_bytes, &vfs_len, 1024u * 1024u));
+        assert(strstr((const char *)vfs_bytes, "ORANGE_BALL") != NULL);
+        assert(strstr((const char *)vfs_bytes, "MM_BUTTON") != NULL);
+        assert(strstr((const char *)vfs_bytes, "advtemple5_custom") != NULL);
+        free(vfs_bytes);
+        zc_vfs_set_overlay_layers("", "", "");
+        assert(!zl_file_exists(vfs_out));
+
+        printf("[TEST 12] Delta-only resources_extra.xml merge, MM_BUTTON split, staging & VFS PASSED!\n");
+    }
+
+    /* 13. Pure-engine rescue + legacy full-copy resources_extra.xml delta sanitization */
+    {
+        char pe_root[ZL_PATH_MAX], p_dir[ZL_PATH_MAX], m_dir[ZL_PATH_MAX], tmp_f[ZL_PATH_MAX];
+        zl_path_join(pe_root, sizeof(pe_root), root_tmp, "pure_engine_test");
+        zl_path_join(p_dir, sizeof(p_dir), pe_root, "extras/patch/ZuCompleluxe");
+        zl_path_join(m_dir, sizeof(m_dir), pe_root, "extras/mods/Zuma Compleluxe");
+        assert(zl_mkdir_p(p_dir) && zl_mkdir_p(m_dir));
+
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "images/ach_frog_sungod.jpg");
+        assert(zl_write_bytes(tmp_f, "RESCUE_ME", 9));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "imagescustomres/mmbutton.jpg");
+        assert(zl_write_bytes(tmp_f, "MM_JPG", 6));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "properties/overlay.xml");
+        assert(zl_write_bytes(tmp_f, "<Overlay/>", 10));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "properties/transitions.xml");
+        assert(zl_write_bytes(tmp_f, "<Trans/>", 8));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "properties/resources.xml");
+        assert(zl_write_bytes(tmp_f, "<Base/>", 7));
+        const char *leg_rxml =
+            "<?xml version=\"1.0\"?><ResourceManifest>"
+            "<Resources id=\"Init\"><Image id=\"LOADING_SCREEN\" path=\"loadingscreen\" /></Resources>"
+            "<Resources id=\"MainMenu\"><Image id=\"MM_BUTTON\" path=\"mmbutton\" cols=\"7\" /></Resources>"
+            "<Resources id=\"LoadingThread\">"
+            "<Image id=\"BLUE_BALL\" path=\"baBallBlue\" rows=47 />"
+            "<Image id=\"ORANGE_BALL\" path=\"baBallOrange\" rows=50 />"
+            "<Image id=\"NEXT_BALL\" path=\"baDotz_extra\" cols=12 />"
+            "<Image id=\"ORANGE_BOMB\" path=\"baBombOrange\" alphaimage=\"_baBomb\" />"
+            "</Resources></ResourceManifest>";
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "properties/resources_extra.xml");
+        assert(zl_write_bytes(tmp_f, leg_rxml, strlen(leg_rxml)));
+
+        assert(zl_sanitize_patch_resources_extra(pe_root, p_dir));
+        uint8_t *san = NULL; size_t san_len = 0;
+        assert(zl_read_file_alloc(tmp_f, &san, &san_len, 65536));
+        assert(strstr((const char *)san, "ORANGE_BALL") != NULL);
+        assert(strstr((const char *)san, "ORANGE_BOMB") != NULL);
+        assert(strstr((const char *)san, "NEXT_BALL") != NULL);
+        assert(strstr((const char *)san, "BLUE_BALL") == NULL);
+        assert(strstr((const char *)san, "LOADING_SCREEN") == NULL);
+        assert(strstr((const char *)san, "MM_BUTTON") == NULL);
+        free(san);
+
+        assert(zl_prune_patch_non_engine_files(pe_root, p_dir, log_cb, NULL));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "images");
+        assert(!zl_dir_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "imagescustomres");
+        assert(!zl_dir_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "properties/overlay.xml");
+        assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "properties/transitions.xml");
+        assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "properties/resources.xml");
+        assert(!zl_file_exists(tmp_f));
+        /* Rescued into extras/mods/Zuma Compleluxe/ */
+        zl_path_join(tmp_f, sizeof(tmp_f), m_dir, "images/ach_frog_sungod.jpg");
+        assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), m_dir, "imagescustomres/mmbutton.jpg");
+        assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), m_dir, "properties/overlay.xml");
+        assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), m_dir, "properties/transitions.xml");
+        assert(zl_file_exists(tmp_f));
+        printf("[TEST 13] Pure-engine rescue, prune & delta-only sanitization PASSED!\n");
+    }
+
+    /* 14. Patch-Only separation preserves Vanilla levels.xml & pre-existing mods */
+    {
+        static const char *const kVanAssets[] = {
+            "bass.dll", "levels/levels.xml", "properties/resources.xml", "music/zuma.mo3",
+            "fonts/Arial12Bold.txt", "fonts/Cancun12.txt", "fonts/NativeAlien48.txt",
+            "images/baBallRed.gif", "images/baBallBlue.gif", "images/baBallGreen.gif",
+            "images/baBallYellow.gif", "images/_ballalpha.gif", "images/mmscreen.jpg",
+            "images/loadingscreen.jpg", "images/Menubar.jpg", "levels/spiral/spiral.dat",
+            "levels/claw/claw.dat", "levels/riverbed/riverbed.dat", "levels/space/space.dat"
+        };
+        const char *van_lxml = "<?xml version=\"1.0\"?><Levels><Graphics id=\"spiral\" /></Levels>";
+        char po_root[ZL_PATH_MAX], tmp_f[ZL_PATH_MAX], mod_sent[ZL_PATH_MAX];
+        zl_path_join(po_root, sizeof(po_root), root_tmp, "po_sep_test");
+        assert(zl_mkdir_p(po_root));
+        for (size_t i = 0; i < sizeof(kVanAssets) / sizeof(kVanAssets[0]); ++i) {
+            zl_path_join(tmp_f, sizeof(tmp_f), po_root, kVanAssets[i]);
+            char pd[ZL_PATH_MAX]; zl_path_dirname(tmp_f, pd, sizeof(pd));
+            assert(zl_mkdir_p(pd));
+            const char *body = (strcmp(kVanAssets[i], "levels/levels.xml") == 0) ? van_lxml : "VAN";
+            assert(zl_write_bytes(tmp_f, body, strlen(body)));
+        }
+        /* Pre-existing Zuma Compleluxe mod must NOT be touched during Patch-Only separation */
+        zl_path_join(mod_sent, sizeof(mod_sent), po_root, "extras/mods/Zuma Compleluxe/levels/tzompantli/dummy.dat");
+        { char pd[ZL_PATH_MAX]; zl_path_dirname(mod_sent, pd, sizeof(pd)); assert(zl_mkdir_p(pd)); }
+        assert(zl_write_bytes(mod_sent, "KEEP_ME", 7));
+
+        /* Apply Patch-Only files into root */
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "Zuma.exe");
+        assert(write_synthetic_exe(tmp_f, true));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "bak/Zuma.exe");
+        { char pd[ZL_PATH_MAX]; zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd)); }
+        assert(write_synthetic_exe(tmp_f, false));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "modules/zumadllchecker.dll");
+        { char pd[ZL_PATH_MAX]; zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd)); }
+        assert(zl_write_bytes(tmp_f, "DLL", 3));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "properties/overlay.xml");
+        assert(zl_write_bytes(tmp_f, "<Overlay/>", 10));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "properties/transitions.xml");
+        assert(zl_write_bytes(tmp_f, "<Trans/>", 8));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "properties/resources_extra.xml");
+        assert(zl_write_bytes(tmp_f, "<ResourceManifest><Resources id=\"LoadingThread\"><Image id=\"ORANGE_BALL\" path=\"baBallOrange\" /></Resources></ResourceManifest>", 127));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "properties/layout.xml");
+        assert(zl_write_bytes(tmp_f, "<Layout><AchievementsScreen space=\"640x480\" /></Layout>", 55));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "properties/zucomplexconf.ini");
+        assert(zl_write_bytes(tmp_f, "[Sidecars]\n", 11));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "images/ach_frog_cosmic.jpg");
+        assert(zl_write_bytes(tmp_f, "JPG", 3));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "images/_ach_frog_cosmic.jpg");
+        assert(zl_write_bytes(tmp_f, "MSK", 3));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "images/baBallOrange.gif");
+        assert(zl_write_bytes(tmp_f, "GIF", 3));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "imagescustomres/menubar.jpg");
+        { char pd[ZL_PATH_MAX]; zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd)); }
+        assert(zl_write_bytes(tmp_f, "MB", 2));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "bak/.zc_deployed_manifest.txt");
+        assert(zl_write_bytes(tmp_f, "images/ach_frog_cosmic.jpg\nimages/_ach_frog_cosmic.jpg\nimages/baBallOrange.gif\n", 80));
+
+        ZlValidationReport pre, post;
+        zl_validate_zuma_dir(po_root, &pre);
+        assert(pre.state == ZL_STATE_PATCHED_ONLY);
+        assert(zl_migrate_root_to_extras(po_root, "ZuCompleluxe", "Zuma Compleluxe", log_cb, NULL));
+        zl_validate_zuma_dir(po_root, &post);
+        assert(post.state == ZL_STATE_VANILLA);
+
+        /* Root Vanilla levels.xml intact & non-engine files purged */
+        uint8_t *lbuf = NULL; size_t llen = 0;
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "levels/levels.xml");
+        assert(zl_read_file_alloc(tmp_f, &lbuf, &llen, 4096));
+        assert(llen == strlen(van_lxml) && memcmp(lbuf, van_lxml, llen) == 0);
+        free(lbuf);
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "images/ach_frog_cosmic.jpg"); assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "images/_ach_frog_cosmic.jpg"); assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "images/baBallOrange.gif"); assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "properties/overlay.xml"); assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "properties/transitions.xml"); assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "imagescustomres"); assert(!zl_dir_exists(tmp_f));
+        assert(zl_file_exists(mod_sent));
+        /* Patch bucket strictly pure-engine */
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "extras/patch/ZuCompleluxe/images"); assert(!zl_dir_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "extras/patch/ZuCompleluxe/imagescustomres"); assert(!zl_dir_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "extras/patch/ZuCompleluxe/properties/overlay.xml"); assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "extras/patch/ZuCompleluxe/properties/transitions.xml"); assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "extras/patch/ZuCompleluxe/properties/resources.xml"); assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), po_root, "extras/patch/ZuCompleluxe/properties/layout.xml"); assert(zl_file_exists(tmp_f));
+        printf("[TEST 14] Patch-Only separation preserves Vanilla levels.xml & mods PASSED!\n");
+    }
+
+    /* 15. Full-Game separation generates dynamic patch layout.xml & moves all mod assets */
+    {
+        static const char *const kVanAssets[] = {
+            "bass.dll", "levels/levels.xml", "properties/resources.xml", "music/zuma.mo3",
+            "fonts/Arial12Bold.txt", "fonts/Cancun12.txt", "fonts/NativeAlien48.txt",
+            "images/baBallRed.gif", "images/baBallBlue.gif", "images/baBallGreen.gif",
+            "images/baBallYellow.gif", "images/_ballalpha.gif", "images/mmscreen.jpg",
+            "images/loadingscreen.jpg", "images/Menubar.jpg", "levels/spiral/spiral.dat",
+            "levels/claw/claw.dat", "levels/riverbed/riverbed.dat", "levels/space/space.dat"
+        };
+        const char *van_lxml = "<?xml version=\"1.0\"?><Levels><Graphics id=\"spiral\" /></Levels>";
+        const char *fg_lxml  = "<?xml version=\"1.0\"?><Levels><Graphics id=\"tzompantli\"><Variant /></Graphics></Levels>";
+        char fg_root[ZL_PATH_MAX], tmp_f[ZL_PATH_MAX];
+        zl_path_join(fg_root, sizeof(fg_root), root_tmp, "fg_sep_test");
+        assert(zl_mkdir_p(fg_root));
+        for (size_t i = 0; i < sizeof(kVanAssets) / sizeof(kVanAssets[0]); ++i) {
+            zl_path_join(tmp_f, sizeof(tmp_f), fg_root, kVanAssets[i]);
+            char pd[ZL_PATH_MAX]; zl_path_dirname(tmp_f, pd, sizeof(pd));
+            assert(zl_mkdir_p(pd));
+            const char *body = (strcmp(kVanAssets[i], "levels/levels.xml") == 0) ? fg_lxml : "VAN";
+            assert(zl_write_bytes(tmp_f, body, strlen(body)));
+        }
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "Zuma.exe");
+        assert(write_synthetic_exe(tmp_f, true));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "bak/Zuma.exe");
+        { char pd[ZL_PATH_MAX]; zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd)); }
+        assert(write_synthetic_exe(tmp_f, false));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "bak/levels/levels.xml");
+        { char pd[ZL_PATH_MAX]; zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd)); }
+        assert(zl_write_bytes(tmp_f, van_lxml, strlen(van_lxml)));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "bak/.fullgame_deployed");
+        assert(zl_write_bytes(tmp_f, "1\n", 2));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "modules/zumadllchecker.dll");
+        { char pd[ZL_PATH_MAX]; zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd)); }
+        assert(zl_write_bytes(tmp_f, "DLL", 3));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "images/ach_frog_cosmic.jpg");
+        assert(zl_write_bytes(tmp_f, "COSMIC", 6));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "imagescustomres/mmscreen.webp");
+        { char pd[ZL_PATH_MAX]; zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd)); }
+        assert(zl_write_bytes(tmp_f, "WEBP", 4));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "imagescustomres/mmbutton.jpg");
+        assert(zl_write_bytes(tmp_f, "MMB", 3));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "imagescustomres/_mmbutton.jpg");
+        assert(zl_write_bytes(tmp_f, "MMM", 3));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "properties/overlay.xml");
+        assert(zl_write_bytes(tmp_f, "<Overlay/>", 10));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "properties/transitions.xml");
+        assert(zl_write_bytes(tmp_f, "<Trans/>", 8));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "properties/layout.xml");
+        assert(zl_write_bytes(tmp_f, "<Layout><CompositeButton /></Layout>", 36));
+        const char *fg_rxml =
+            "<?xml version=\"1.0\"?><ResourceManifest>"
+            "<Resources id=\"MainMenu\"><Image id=\"MM_BUTTON\" path=\"mmbutton\" cols=\"7\" /></Resources>"
+            "<Resources id=\"LoadingThread\"><Image id=\"ORANGE_BALL\" path=\"baBallOrange\" /></Resources>"
+            "</ResourceManifest>";
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "properties/resources_extra.xml");
+        assert(zl_write_bytes(tmp_f, fg_rxml, strlen(fg_rxml)));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "properties/zucomplexconf.ini");
+        assert(zl_write_bytes(tmp_f, "[Sidecars]\n", 11));
+
+        ZlValidationReport pre, post;
+        zl_validate_zuma_dir(fg_root, &pre);
+        assert(pre.state == ZL_STATE_PATCHED_FULL);
+        assert(zl_migrate_root_to_extras(fg_root, "ZuCompleluxe", "Zuma Compleluxe", log_cb, NULL));
+        zl_validate_zuma_dir(fg_root, &post);
+        assert(post.state == ZL_STATE_VANILLA);
+
+        /* Root restored to Vanilla levels.xml */
+        uint8_t *buf = NULL; size_t blen = 0;
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "levels/levels.xml");
+        assert(zl_read_file_alloc(tmp_f, &buf, &blen, 4096));
+        assert(blen == strlen(van_lxml) && memcmp(buf, van_lxml, blen) == 0);
+        free(buf);
+
+        /* Mod contains all Full-Game assets + MM_BUTTON resources_extra.xml */
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/mods/Zuma Compleluxe/levels/levels.xml");
+        assert(zl_read_file_alloc(tmp_f, &buf, &blen, 4096));
+        assert(strstr((const char *)buf, "tzompantli") != NULL);
+        free(buf);
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/mods/Zuma Compleluxe/images/ach_frog_cosmic.jpg"); assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/mods/Zuma Compleluxe/imagescustomres/mmscreen.webp"); assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/mods/Zuma Compleluxe/properties/overlay.xml"); assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/mods/Zuma Compleluxe/properties/transitions.xml"); assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/mods/Zuma Compleluxe/properties/layout.xml"); assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/mods/Zuma Compleluxe/properties/resources_extra.xml");
+        assert(zl_read_file_alloc(tmp_f, &buf, &blen, 4096));
+        assert(strstr((const char *)buf, "MM_BUTTON") != NULL);
+        free(buf);
+
+        /* Patch bucket is pure-engine with dynamic layout.xml and MM_BUTTON-stripped resources_extra.xml */
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/patch/ZuCompleluxe/images"); assert(!zl_dir_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/patch/ZuCompleluxe/imagescustomres"); assert(!zl_dir_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/patch/ZuCompleluxe/properties/layout.xml");
+        assert(zl_read_file_alloc(tmp_f, &buf, &blen, 65536));
+        assert(strstr((const char *)buf, "<CompositeButton") == NULL);
+        assert(strstr((const char *)buf, "<AchievementsScreen") != NULL);
+        free(buf);
+        zl_path_join(tmp_f, sizeof(tmp_f), fg_root, "extras/patch/ZuCompleluxe/properties/resources_extra.xml");
+        assert(zl_read_file_alloc(tmp_f, &buf, &blen, 4096));
+        assert(strstr((const char *)buf, "MM_BUTTON") == NULL);
+        assert(strstr((const char *)buf, "ORANGE_BALL") != NULL);
+        free(buf);
+        printf("[TEST 15] Full-Game separation generates dynamic patch layout.xml & moves all assets PASSED!\n");
+    }
+
+    /* 16. ZuLuxer full detection, separation, delta XML split, merge order, & native-alpha PNG masking */
+    {
+        static const char *const kVanAssets[] = {
+            "bass.dll", "levels/levels.xml", "properties/resources.xml", "music/zuma.mo3",
+            "fonts/Arial12Bold.txt", "fonts/Cancun12.txt", "fonts/NativeAlien48.txt",
+            "images/baBallRed.gif", "images/baBallBlue.gif", "images/baBallGreen.gif",
+            "images/baBallYellow.gif", "images/_ballalpha.gif", "images/mmscreen.jpg",
+            "images/loadingscreen.jpg", "images/Menubar.jpg", "levels/spiral/spiral.dat",
+            "levels/claw/claw.dat", "levels/riverbed/riverbed.dat", "levels/space/space.dat"
+        };
+        char zlx_root[ZL_PATH_MAX], tmp_f[ZL_PATH_MAX], pd[ZL_PATH_MAX];
+        zl_path_join(zlx_root, sizeof(zlx_root), root_tmp, "zuluxer_sep_test");
+        assert(zl_mkdir_p(zlx_root));
+
+        static const char k_van_res[] = "<?xml version=\"1.0\"?>\n<ResourceManifest><Resources id=\"LoadingThread\"><Image id=\"BLUE_BALL\" path=\"baBallBlue\" rows=\"50\" alias=\"BALL_START\" /><Image id=\"WHITE_BALL\" path=\"baBallWhite\" rows=\"50\" alias=\"BALL_END\" /></Resources></ResourceManifest>\n";
+        static const char k_van_lvl[] = "<Levels><Graphics id=\"spiral\" dispname=\"Spiral of Doom\" /></Levels>\n";
+        static const char k_lx_lvl[]  = "<Levels><Graphics id=\"spiral\" dispname=\"Spiral of Nerfetari\" /></Levels>\n";
+        static const char k_lx_rxml[] =
+            "<?xml version=\"1.0\"?>\r\n"
+            "<ResourceManifest>\r\n"
+            "<Resources id=\"Register\"><SetDefaults path=\"images\" idprefix=\"IMAGE_\" />"
+            "<Image id=\"DIALOG_BUTTON_LOCKED\" path=\"DialogButtonLocked\" requires=\"zumatestingkit.dll\" /></Resources>\r\n"
+            "<Resources id=\"LoadingThread\"><SetDefaults path=\"images\" idprefix=\"IMAGE_\" />"
+            "<Image id=\"BLUE_BALL\" path=\"baBallBlue\" alphagrid=\"_ballalpha\" rows=\"32\" alias=\"BALL_START\" />"
+            "<Image id=\"YELLOW_BALL\" path=\"baBallYellow\" alphagrid=\"_ballalpha\" rows=\"32\" />"
+            "<Image id=\"RED_BALL\" path=\"baBallRed\" alphagrid=\"_ballalpha\" rows=\"32\" />"
+            "<Image id=\"GREEN_BALL\" path=\"baBallGreen\" alphagrid=\"_ballalpha\" rows=\"32\" />"
+            "<Image id=\"PURPLE_BALL\" path=\"baBallPurple\" alphagrid=\"_ballalpha\" rows=\"32\" />"
+            "<Image id=\"WHITE_BALL\" path=\"baBallWhite\" alphagrid=\"_ballalpha\" rows=\"32\" />"
+            "<Image id=\"BLACK_BALL\" path=\"baBallBlack\" alphagrid=\"_ballalpha\" rows=\"32\" alias=\"BALL_END\" requires=\"zumaextracolor.dll\" />"
+            "<Image id=\"COIN\" path=\"coin\" rows=\"32\" />"
+            "<Image id=\"ZUMA_BAR\" path=\"gauge\" />"
+            "<Image id=\"ZUMA_BAR_DONE\" path=\"gaugegreen\" />"
+            "<Image id=\"NEXT_BALL\" path=\"baDotz_extra\" cols=\"7\" requires=\"zumaextracolor.dll\" />"
+            "<Image id=\"BLACK_ACCURACY\" path=\"baAccuracyBlack\" alphaimage=\"_ballalpha\" requires=\"zumaextracolor.dll\" />"
+            "<Image id=\"BLACK_BACKWARDS\" path=\"baBackwardsBlack\" alphaimage=\"_ballalpha\" requires=\"zumaextracolor.dll\" />"
+            "<Image id=\"BLACK_SLOW\" path=\"baSlowBlack\" alphaimage=\"_ballalpha\" requires=\"zumaextracolor.dll\" />"
+            "<Image id=\"BLACK_BOMB\" path=\"baBombBlack\" alphaimage=\"_baBomb\" requires=\"zumaextracolor.dll\" />"
+            "<Image id=\"BLACK_LIGHT\" path=\"baLightBlack\" alphaimage=\"_baLight\" requires=\"zumaextracolor.dll\" />"
+            "</Resources>\r\n</ResourceManifest>\r\n";
+
+        for (size_t i = 0; i < sizeof(kVanAssets) / sizeof(kVanAssets[0]); ++i) {
+            /* Real ZuLuxer hides Vanilla images/Menubar.jpg after backing it up into bak/ */
+            if (strcmp(kVanAssets[i], "images/Menubar.jpg") == 0) continue;
+            zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, kVanAssets[i]);
+            zl_path_dirname(tmp_f, pd, sizeof(pd));
+            assert(zl_mkdir_p(pd));
+            const char *body = (strcmp(kVanAssets[i], "levels/levels.xml") == 0) ? k_lx_lvl :
+                               (strcmp(kVanAssets[i], "properties/resources.xml") == 0) ? k_van_res : "VAN";
+            assert(zl_write_bytes(tmp_f, body, strlen(body)));
+        }
+
+        /* Vanilla backup state */
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "bak/Zuma.exe");
+        zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd));
+        assert(write_synthetic_exe(tmp_f, false));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "bak/levels/levels.xml");
+        zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd));
+        assert(zl_write_bytes(tmp_f, k_van_lvl, strlen(k_van_lvl)));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "bak/images/menubar.jpg");
+        zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd));
+        assert(zl_write_bytes(tmp_f, "VAN_MB_JPG", 10));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "bak/images/_menubar.gif");
+        assert(zl_write_bytes(tmp_f, "VAN_MB_MASK", 11));
+        /* Plant fake legacy-bug backups that must never be restored into Vanilla root */
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "bak/fonts/NativeAlienExtended16.gif");
+        zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd));
+        assert(zl_write_bytes(tmp_f, "VAN_NAE16_GIF", 13));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "bak/fonts/nativealienextended16.png");
+        assert(zl_write_bytes(tmp_f, "BAD_BAK_PNG", 11));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "bak/images/baAccuracyBlack.gif");
+        assert(zl_write_bytes(tmp_f, "BAD_BAK_ACC", 11));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "bak/images/DialogButtonLocked.jpg");
+        assert(zl_write_bytes(tmp_f, "BAD_BAK_DLG", 11));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "bak/.zl_deployed_manifest.txt");
+        static const char k_man[] = "images/menubar.png\nimages/menubar.jpg\nimages/_menubar.gif\nfonts/nativealienextended16.png\nimages/baAccuracyBlack.gif\n";
+        assert(zl_write_bytes(tmp_f, k_man, strlen(k_man)));
+
+        /* Live ZuLuxer patched state */
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "Zuma.exe");
+        assert(write_synthetic_exe(tmp_f, true));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "modules/zumaluxorport.dll");
+        zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd));
+        assert(zl_write_bytes(tmp_f, "FAKE_ZLP_DLL", 12));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "images/menubar.png");
+        assert(zl_write_bytes(tmp_f, "LUXOR_MB_PNG", 12));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "fonts/nativealienextended16.png");
+        zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd));
+        assert(zl_write_bytes(tmp_f, "LUXOR_NAE16_PNG", 15));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "images/baAccuracyBlack.gif");
+        assert(zl_write_bytes(tmp_f, "LUXOR_ACC_BLK", 13));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "properties/resources_extra.xml");
+        assert(zl_write_bytes(tmp_f, k_lx_rxml, strlen(k_lx_rxml)));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "sounds/cached_test.wav");
+        zl_path_dirname(tmp_f, pd, sizeof(pd)); assert(zl_mkdir_p(pd));
+        assert(zl_write_bytes(tmp_f, "STALE_WAV", 9));
+
+        /* 16a. Detection */
+        ZlValidationReport rep;
+        zl_validate_zuma_dir(zlx_root, &rep);
+        assert(rep.state == ZL_STATE_PATCHED_FULL);
+        assert(rep.is_zuluxer == true);
+        assert(rep.is_lite_patched == false);
+
+        /* 16b. Auto-routed separation */
+        assert(zl_migrate_root_to_extras(zlx_root, NULL, NULL, log_cb, NULL));
+
+        /* Root restored cleanly to Vanilla */
+        zl_validate_zuma_dir(zlx_root, &rep);
+        assert(rep.state == ZL_STATE_VANILLA);
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "sounds/cached_test.wav");
+        assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "images/menubar.jpg");
+        assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "images/_menubar.gif");
+        assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "images/menubar.png");
+        assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "fonts/NativeAlienExtended16.gif");
+        assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "fonts/nativealienextended16.png");
+        assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "images/baAccuracyBlack.gif");
+        assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "images/DialogButtonLocked.jpg");
+        assert(!zl_file_exists(tmp_f));
+        uint8_t *buf = NULL;
+        size_t blen = 0;
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "levels/levels.xml");
+        assert(zl_read_file_alloc(tmp_f, &buf, &blen, 4096));
+        assert(strstr((const char *)buf, "Spiral of Doom") != NULL);
+        free(buf);
+        zl_path_join(tmp_f, sizeof(tmp_f), zlx_root, "properties/resources.xml");
+        assert(zl_read_file_alloc(tmp_f, &buf, &blen, 4096));
+        assert(blen == strlen(k_van_res) && memcmp(buf, k_van_res, blen) == 0);
+        free(buf);
+
+        /* 16c. Pure-engine extras/patch/ZuLuxer */
+        char p_dir[ZL_PATH_MAX], m_dir[ZL_PATH_MAX];
+        zl_path_join(p_dir, sizeof(p_dir), zlx_root, "extras/patch/ZuLuxer");
+        zl_path_join(m_dir, sizeof(m_dir), zlx_root, "extras/mods/Zuma Luxor Enhanced");
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "modules/zumaluxorport.dll"); assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "properties/layout.xml"); assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), p_dir, "images"); assert(!zl_dir_exists(tmp_f));
+        char p_xml[ZL_PATH_MAX], m_xml[ZL_PATH_MAX], mg_xml[ZL_PATH_MAX];
+        zl_path_join(p_xml, sizeof(p_xml), p_dir, "properties/resources_extra.xml");
+        assert(zl_read_file_alloc(p_xml, &buf, &blen, 16384));
+        assert(strstr((const char *)buf, "BLUE_BALL") == NULL);
+        assert(strstr((const char *)buf, "COIN") == NULL);
+        assert(strstr((const char *)buf, "ZUMA_BAR_DONE") == NULL);
+        assert(strstr((const char *)buf, "BLACK_BALL") != NULL);
+        assert(strstr((const char *)buf, "NEXT_BALL") != NULL);
+        assert(strstr((const char *)buf, "BLACK_ACCURACY") != NULL);
+        free(buf);
+
+        /* 16d. Mod extras/mods/Zuma Luxor Enhanced & required-patch check */
+        zl_path_join(tmp_f, sizeof(tmp_f), m_dir, "images/menubar.png"); assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), m_dir, "fonts/nativealienextended16.png"); assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), m_dir, "images/baAccuracyBlack.gif"); assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), m_dir, "levels/levels.xml");
+        assert(zl_read_file_alloc(tmp_f, &buf, &blen, 4096));
+        assert(strstr((const char *)buf, "Spiral of Nerfetari") != NULL);
+        free(buf);
+        zl_path_join(m_xml, sizeof(m_xml), m_dir, "properties/resources_extra.xml");
+        assert(zl_read_file_alloc(m_xml, &buf, &blen, 16384));
+        assert(strstr((const char *)buf, "BLUE_BALL") != NULL);
+        assert(strstr((const char *)buf, "BLACK_BALL") != NULL);
+        assert(strstr((const char *)buf, "COIN") != NULL);
+        assert(strstr((const char *)buf, "ZUMA_BAR_DONE") != NULL);
+        free(buf);
+        assert(zl_mod_requires_zuluxer(m_dir) == true);
+        assert(zl_mod_requires_zucompleluxe(m_dir) == false);
+
+        /* 16e. Merged XML preserves contiguous Mod ball order BLUE..WHITE..BLACK */
+        zl_path_join(mg_xml, sizeof(mg_xml), root_tmp, "zlx_merged.xml");
+        assert(zl_merge_resources_extra_files(p_xml, m_xml, mg_xml));
+        assert(zl_read_file_alloc(mg_xml, &buf, &blen, 16384));
+        const char *p_blue  = strstr((const char *)buf, "id=\"BLUE_BALL\"");
+        const char *p_white = strstr((const char *)buf, "id=\"WHITE_BALL\"");
+        const char *p_black = strstr((const char *)buf, "id=\"BLACK_BALL\"");
+        assert(p_blue && p_white && p_black && p_blue < p_white && p_white < p_black);
+        assert(strstr((const char *)buf, "alias=\"BALL_END\"") != NULL);
+        assert(strstr((const char *)buf, "id=\"COIN\"") != NULL);
+        assert(strstr((const char *)buf, "id=\"ZUMA_BAR_DONE\"") != NULL);
+        assert(strstr((const char *)buf, "id=\"NEXT_BALL\"") != NULL);
+        assert(strstr((const char *)buf, "id=\"BLACK_LIGHT\"") != NULL);
+        free(buf);
+
+        /* 16f. POSIX VFS & Win32 staging suppress Vanilla menubar.jpg + _menubar.gif */
+        char vfs_out[ZL_PATH_MAX];
+        zc_vfs_set_overlay_layers(m_dir, p_dir, "");
+        assert(zc_vfs_resolve_file(zlx_root, "images/menubar.png", vfs_out, sizeof(vfs_out)) == 1);
+        assert(zc_vfs_resolve_file(zlx_root, "images/menubar.jpg", vfs_out, sizeof(vfs_out)) == 0);
+        assert(zc_vfs_resolve_file(zlx_root, "images/_menubar.gif", vfs_out, sizeof(vfs_out)) == 0);
+        zc_vfs_set_overlay_layers("", "", "");
+
+        ZlConfig cfg;
+        zl_config_defaults(&cfg);
+        snprintf(cfg.selected_patch, sizeof(cfg.selected_patch), "ZuLuxer");
+        snprintf(cfg.selected_mod, sizeof(cfg.selected_mod), "Zuma Luxor Enhanced");
+        ZlLaunchPlan plan;
+        assert(zl_prepare_launch_plan(zlx_root, &rep, &cfg, &plan, log_cb, NULL));
+        zl_path_join(tmp_f, sizeof(tmp_f), plan.runtime_dir, "images/menubar.png");
+        assert(zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), plan.runtime_dir, "images/menubar.jpg");
+        assert(!zl_file_exists(tmp_f));
+        zl_path_join(tmp_f, sizeof(tmp_f), plan.runtime_dir, "images/_menubar.gif");
+        assert(!zl_file_exists(tmp_f));
+        zl_finish_launch_plan(&plan, log_cb, NULL);
+
+        printf("[TEST 16] ZuLuxer detection, separation, delta split, merge order & PNG masking PASSED!\n");
     }
 
     zl_rm_tree(root_tmp);

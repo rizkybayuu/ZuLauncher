@@ -353,6 +353,35 @@ static bool levels_xml_is_compleluxe(const char *levels_xml_path) {
     return file_contains_any_ci(levels_xml_path, 131072u, kMarkers, (int)(sizeof(kMarkers) / sizeof(kMarkers[0])));
 }
 
+static bool levels_xml_is_zuluxer(const char *levels_xml_path) {
+    static const char *const kMarkers[] = {
+        "Spiral of Nerfetari", "pyramidbg", "spiralbgv23", "spiralbgv47"
+    };
+    return file_contains_any_ci(levels_xml_path, 131072u, kMarkers, (int)(sizeof(kMarkers) / sizeof(kMarkers[0])));
+}
+
+bool zl_mod_requires_zuluxer(const char *mod_dir) {
+    if (!mod_dir || !mod_dir[0]) return false;
+    char tmp[ZL_PATH_MAX];
+    if (zl_resolve_ci_file(mod_dir, "images/zumaluxorlogo.png", tmp, sizeof(tmp)) ||
+        zl_resolve_ci_file(mod_dir, "images/zumaluxorlogo.jpg", tmp, sizeof(tmp))) {
+        return true;
+    }
+    if (zl_resolve_ci_file(mod_dir, "levels/levels.xml", tmp, sizeof(tmp)) &&
+        levels_xml_is_zuluxer(tmp)) {
+        return true;
+    }
+    if (zl_resolve_ci_file(mod_dir, "properties/resources_extra.xml", tmp, sizeof(tmp))) {
+        static const char *const kRx[] = { "id=\"BLUE_BALL\"", "id=\"BLACK_BALL\"", "rows=\"32\"" };
+        if (file_contains_any_ci(tmp, 65536u, &kRx[0], 1) &&
+            file_contains_any_ci(tmp, 65536u, &kRx[1], 1) &&
+            file_contains_any_ci(tmp, 65536u, &kRx[2], 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool zl_mod_requires_zucompleluxe(const char *mod_dir) {
     if (!mod_dir || !mod_dir[0]) return false;
     char lxp[ZL_PATH_MAX];
@@ -614,12 +643,11 @@ void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out) {
     char mod_dir_path[ZL_PATH_MAX] = { 0 };
     out->has_modules_dir = zl_resolve_ci_dir(out->root_dir, "modules", mod_dir_path, sizeof(mod_dir_path)) &&
                            dir_has_any_dll(mod_dir_path);
-    if (out->has_modules_dir) {
-        if (!zl_resolve_ci_file(mod_dir_path, "zumawebploader.dll", tmp, sizeof(tmp)) &&
-            !zl_resolve_ci_file(mod_dir_path, "zumaoverlay.dll", tmp, sizeof(tmp))) {
-            out->is_lite_patched = true;
-        }
-    }
+    bool has_zl_dll = out->has_modules_dir &&
+                      zl_resolve_ci_file(mod_dir_path, "zumaluxorport.dll", tmp, sizeof(tmp));
+    bool has_zl_manifest = zl_resolve_ci_file(out->root_dir, "bak/.zl_deployed_manifest.txt", tmp, sizeof(tmp));
+    bool has_luxor_logo = zl_resolve_ci_file(out->root_dir, "images/zumaluxorlogo.png", tmp, sizeof(tmp)) ||
+                          zl_resolve_ci_file(out->root_dir, "images/zumaluxorlogo.jpg", tmp, sizeof(tmp));
     out->has_bak = zl_resolve_ci_dir(out->root_dir, "bak", tmp, sizeof(tmp));
     out->has_bak_fullgame_flag = zl_resolve_ci_file(out->root_dir, "bak/.fullgame_deployed", tmp, sizeof(tmp));
     out->has_extras_dir = zl_resolve_ci_dir(out->root_dir, "extras", tmp, sizeof(tmp));
@@ -627,6 +655,14 @@ void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out) {
     char lxp[ZL_PATH_MAX] = { 0 };
     if (zl_resolve_ci_file(out->root_dir, "levels/levels.xml", lxp, sizeof(lxp))) {
         out->has_compleluxe_levels_xml = levels_xml_is_compleluxe(lxp);
+        out->has_zuluxer_levels_xml = levels_xml_is_zuluxer(lxp);
+    }
+    out->is_zuluxer = has_zl_dll || has_zl_manifest || has_luxor_logo || out->has_zuluxer_levels_xml;
+    if (out->has_modules_dir && !out->is_zuluxer) {
+        if (!zl_resolve_ci_file(mod_dir_path, "zumawebploader.dll", tmp, sizeof(tmp)) &&
+            !zl_resolve_ci_file(mod_dir_path, "zumaoverlay.dll", tmp, sizeof(tmp))) {
+            out->is_lite_patched = true;
+        }
     }
     out->has_zumatest_log = zl_resolve_ci_file(out->root_dir, "zumatest.log", tmp, sizeof(tmp));
 
@@ -637,11 +673,12 @@ void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out) {
                       zl_resolve_ci_file(out->root_dir, "properties/zucomplexconf.inf", tmp, sizeof(tmp)) ||
                       zl_resolve_ci_file(out->root_dir, "properties/resources_extra.xml", tmp, sizeof(tmp));
     bool has_bak_manifest = zl_resolve_ci_file(out->root_dir, "bak/.zc_deployed_manifest.txt", tmp, sizeof(tmp)) ||
+                            has_zl_manifest ||
                             out->has_bak_fullgame_flag;
     bool has_fg_leftovers = has_root_compleluxe_leftovers(out->root_dir);
 
-    out->has_residual_files = out->has_compleluxe_levels_xml || has_customres || has_zc_ini ||
-                              has_bak_manifest || has_fg_leftovers;
+    out->has_residual_files = out->has_compleluxe_levels_xml || out->has_zuluxer_levels_xml ||
+                              has_customres || has_zc_ini || has_bak_manifest || has_fg_leftovers || has_luxor_logo;
 
     (void)has_prop_xml;
     pak_names_free(&pak);
@@ -651,16 +688,24 @@ void zl_validate_zuma_dir(const char *dir_path, ZlValidationReport *out) {
         return;
     }
 
-    bool has_overlay_xml = zl_resolve_ci_file(out->root_dir, "properties/overlay.xml", tmp, sizeof(tmp));
-    bool has_trans_xml   = zl_resolve_ci_file(out->root_dir, "properties/transitions.xml", tmp, sizeof(tmp));
     bool has_tzompantli  = zl_resolve_ci_dir(out->root_dir, "levels/tzompantli", tmp, sizeof(tmp));
     bool has_dummy_lvl   = zl_resolve_ci_dir(out->root_dir, "levels/dummy", tmp, sizeof(tmp));
     bool has_fg_overlay  = zl_resolve_ci_file(out->root_dir, "levels/blackswirley/overlay.webp", tmp, sizeof(tmp)) ||
                            zl_resolve_ci_file(out->root_dir, "levels/blackswirley/overlay.png", tmp, sizeof(tmp));
+    bool has_fg_mm       = zl_resolve_ci_file(out->root_dir, "imagescustomres/mmscreen.webp", tmp, sizeof(tmp)) ||
+                           zl_resolve_ci_file(out->root_dir, "imagescustomres/loadingscreen.webp", tmp, sizeof(tmp)) ||
+                           zl_resolve_ci_dir(out->root_dir, "imagescustomres/transitions", tmp, sizeof(tmp));
+    bool has_zl_bak_mo3  = zl_resolve_ci_file(out->root_dir, "bak/music/zuma.mo3", tmp, sizeof(tmp));
 
     if (out->is_pe_patched || out->has_modules_dir) {
-        if (out->has_bak_fullgame_flag || out->has_compleluxe_levels_xml || has_overlay_xml ||
-            has_trans_xml || has_tzompantli || has_dummy_lvl || has_fg_overlay) {
+        if (out->is_zuluxer) {
+            if (out->has_zuluxer_levels_xml || has_zl_manifest || has_luxor_logo || has_zl_bak_mo3) {
+                out->state = ZL_STATE_PATCHED_FULL;
+            } else {
+                out->state = ZL_STATE_PATCHED_ONLY;
+            }
+        } else if (out->has_bak_fullgame_flag || out->has_compleluxe_levels_xml ||
+                   has_tzompantli || has_dummy_lvl || has_fg_overlay || has_fg_mm) {
             out->state = ZL_STATE_PATCHED_FULL;
         } else {
             out->state = ZL_STATE_PATCHED_ONLY;

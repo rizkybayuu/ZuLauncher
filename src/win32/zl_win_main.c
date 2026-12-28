@@ -687,7 +687,7 @@ static DWORD WINAPI worker_proc(LPVOID param) {
     g_app.should_exit_after_worker = false;
 
     if (kind == WORK_SETUP_SEPARATE) {
-        ok = zl_migrate_root_to_extras(g_app.ui.game_root, "ZuCompleluxe", "Zuma Compleluxe", win_log_forward, NULL);
+        ok = zl_migrate_root_to_extras(g_app.ui.game_root, NULL, NULL, win_log_forward, NULL);
     } else if (kind == WORK_INSTALL_ZC) {
         ZlZcPlatformHooks hooks = {
             .http_get = zl_win_http_get,
@@ -1067,6 +1067,11 @@ static void process_pending_ui_action(HWND hwnd) {
                 si.dwFlags = STARTF_USESHOWWINDOW;
                 si.wShowWindow = SW_SHOWNORMAL;
                 memset(&pi, 0, sizeof(pi));
+                if (g_app.ui.game_root[0]) {
+                    SetEnvironmentVariableA("ZULAUNCHER_ROOT", g_app.ui.game_root);
+                }
+                SetEnvironmentVariableA("ZULAUNCHER_MOD", g_app.ui.cfg.selected_mod);
+                SetEnvironmentVariableA("ZULAUNCHER_PATCH", g_app.ui.cfg.selected_patch);
                 if (CreateProcessA(g_app.ui.zupather.installed_bin_path, cmd_line, NULL, NULL, FALSE, 0, NULL, zp_dir, &si, &pi)) {
                     CloseHandle(pi.hThread);
                     CloseHandle(pi.hProcess);

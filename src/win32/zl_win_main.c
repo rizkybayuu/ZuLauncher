@@ -579,7 +579,9 @@ static void win_log_forward(const char *msg, void *ctx) {
     }
 }
 
-static bool win_spawn_and_wait(const char *exe_path, const char *params, const char *work_dir, DWORD *out_exit_code) {
+static HANDLE g_game_proc = NULL;
+
+static bool win_spawn_and_wait(const char *exe_path, const char *params, const char *work_dir, DWORD *out_exit_code, bool track_game) {
     if (out_exit_code) *out_exit_code = 1;
     char cmd_line[ZL_PATH_MAX * 2 + 32];
     if (params && params[0]) {
@@ -598,7 +600,17 @@ static bool win_spawn_and_wait(const char *exe_path, const char *params, const c
                         (work_dir && work_dir[0]) ? work_dir : NULL, &si, &pi)) {
         return false;
     }
+    if (track_game) {
+        g_game_proc = pi.hProcess;
+        g_app.ui.game_running = true;
+        if (g_app.hwnd) InvalidateRect(g_app.hwnd, NULL, FALSE);
+    }
     WaitForSingleObject(pi.hProcess, INFINITE);
+    if (track_game) {
+        g_game_proc = NULL;
+        g_app.ui.game_running = false;
+        if (g_app.hwnd) InvalidateRect(g_app.hwnd, NULL, FALSE);
+    }
     DWORD code = 0;
     if (GetExitCodeProcess(pi.hProcess, &code) && out_exit_code) {
         *out_exit_code = code;
@@ -704,7 +716,7 @@ static DWORD WINAPI worker_proc(LPVOID param) {
             char exe_full[ZL_PATH_MAX];
             zl_path_join(exe_full, sizeof(exe_full), plan.runtime_dir, plan.exe_rel);
             win_log_forward("[LAUNCH] Starting game session...", NULL);
-            if (win_spawn_and_wait(exe_full, NULL, plan.runtime_dir, NULL)) {
+            if (win_spawn_and_wait(exe_full, NULL, plan.runtime_dir, NULL, true)) {
                 ok = true;
             } else {
                 win_log_forward("[ERROR] Failed launching Zuma executable.", NULL);
@@ -990,6 +1002,12 @@ static void process_pending_ui_action(HWND hwnd) {
                 ShowWindow(g_app.hwnd, SW_MINIMIZE);
             }
             start_worker(WORK_LAUNCH_GAME, "Running Zuma Deluxe...");
+            break;
+        case ZL_ACTION_QUIT_GAME:
+            if (g_game_proc) {
+                TerminateProcess(g_game_proc, 0);
+                zl_ui_push_log(&g_app.ui, "[LAUNCH] Stopping Zuma Deluxe...");
+            }
             break;
         case ZL_ACTION_TOGGLE_THEME:
             if (g_app.ui.cfg.theme == ZL_THEME_SYSTEM) {

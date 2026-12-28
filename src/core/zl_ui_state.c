@@ -2311,10 +2311,32 @@ static void on_click_sc_next(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st->shortcuts_page < 1) st->shortcuts_page++;
 }
 
+static const char *launch_btn_label(const ZlUiState *st) {
+    if (!st) return "Launch Zuma";
+    if (st->game_running) return "Quit Zuma";
+    if (st->busy) {
+        const char *bt = st->busy_title;
+        if (str_icontains(bt, "Install")) return "Installing...";
+        if (str_icontains(bt, "Download")) return "Downloading...";
+        if (str_icontains(bt, "Updat")) return "Updating...";
+        if (str_icontains(bt, "Separat") || str_icontains(bt, "Clean") || str_icontains(bt, "Migrat")) return "Separating...";
+        if (str_icontains(bt, "Launch") || str_icontains(bt, "Running")) return "Launching...";
+        return "Working...";
+    }
+    return "Launch Zuma";
+}
+
 static void on_click_launch(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && can_launch_game(st)) {
+    if (pd.state != CLAY_POINTER_DATA_PRESSED_THIS_FRAME) return;
+    if (st->game_running) {
+        st->open_menu = 0;
+        st->ctx_menu_kind = 0;
+        st->pending_action = ZL_ACTION_QUIT_GAME;
+        return;
+    }
+    if (can_launch_game(st)) {
         st->open_menu = 0;
         if (st->cfg.selected_mod[0] && !st->cfg.selected_patch[0]) {
             char mod_base[ZL_PATH_MAX], mod_dir[ZL_PATH_MAX];
@@ -5585,8 +5607,10 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                 render_checkbox_row("ChkShareUD", "ChkShareUDBox", "Share Vanilla Saves",
                                     st->cfg.share_vanilla_userdata, !st->busy, ZL_UI_FOOTER_BTN_H,
                                     pal, dark, on_click_toggle_share_ud, st);
-                build_zc_btn("BtnLaunch", 0, st->busy ? "Launching..." : "Launch Zuma",
-                             ZL_BTN_PRIMARY_GREEN, launch_enabled, 118.0f, ZL_UI_FOOTER_BTN_H, false, 13,
+                build_zc_btn("BtnLaunch", 0, launch_btn_label(st),
+                             st->game_running ? ZL_BTN_DANGER : ZL_BTN_PRIMARY_GREEN,
+                             st->game_running ? true : launch_enabled,
+                             118.0f, ZL_UI_FOOTER_BTN_H, false, 13,
                              pal, dark, on_click_launch, st);
             }
         }
@@ -5668,7 +5692,7 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                     build_menu_dropdown_item_ex("MFDir", 0, "Select Game Folder...", "Ctrl+O", !st->busy, false, false, false, pal, dark, on_click_folder, st);
                     build_menu_dropdown_item_ex("MFSep", 0, sep_label, "Ctrl+S", sep_enabled, false, false, false, pal, dark, on_click_setup_separate, st);
                     build_menu_dropdown_item_ex("MFMod", 0, "Install Mod / Patch...", "Ctrl+M", inst_enabled, false, false, false, pal, dark, on_click_open_mod_installer, st);
-                    build_menu_dropdown_item_ex("MFLaunch", 0, "Launch Zuma", "Ctrl+L", launch_enabled, false, false, false, pal, dark, on_click_launch, st);
+                    build_menu_dropdown_item_ex("MFLaunch", 0, st->game_running ? "Quit Zuma" : "Launch Zuma", "Ctrl+L", st->game_running || launch_enabled, false, false, false, pal, dark, on_click_launch, st);
                     build_menu_dropdown_sep("MFSep1", pal);
                     build_menu_dropdown_item_ex("MFExit", 0, "Exit", "Alt+F4", true, false, false, false, pal, dark, on_click_exit, st);
                 } else if (st->open_menu == 2) {

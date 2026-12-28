@@ -486,6 +486,9 @@ bool zl_sanitize_patch_resources_extra(const char *game_root, const char *patch_
     if (!zl_resolve_ci_file(patch_dir, "properties/resources_extra.xml", patch_rxml, sizeof(patch_rxml))) {
         return false;
     }
+    if (file_contains_ci_small(patch_rxml, 262144u, "ZuLuxer")) {
+        return true;
+    }
     bool has_mm = file_contains_ci_small(patch_rxml, 262144u, "id=\"MM_BUTTON\"") ||
                   file_contains_ci_small(patch_rxml, 262144u, "id=\"MM_BUTTON_TRIGGER\"");
     bool is_full_copy = file_contains_ci_small(patch_rxml, 262144u, "id=\"LOADING_SCREEN\"") ||
@@ -653,6 +656,15 @@ static int split_stage_cb(const ZlWalkEntry *ent, void *ctx) {
     if (has_ci_prefix(rel, "userdata/")) return 0;
     if (zl_stricmp(rel, "zumatest.log") == 0 || zl_stricmp(rel, "crash.txt") == 0) return 0;
     if (zl_stricmp(rel, "properties/resources.xml.bak") == 0) return 0;
+    if (zl_stricmp(rel, "libzuma_aot.so") == 0 ||
+        zl_stricmp(rel, "levels/levels_zcplx.xml") == 0 ||
+        zl_stricmp(rel, "Zuma Luxor Enhanced.AppImage") == 0 ||
+        zl_stricmp(rel, "Zuma Compleluxe.AppImage") == 0 ||
+        zl_stricmp(rel, "Zuma Compleluxe Lite.AppImage") == 0 ||
+        zl_stricmp(rel, "Zuma Deluxe.AppImage") == 0 ||
+        has_ci_prefix(rel, "cached_images/") ||
+        has_ci_prefix(rel, "levels/cached_thumbnails/") ||
+        (has_ci_prefix(rel, "sounds/cached_") && has_ci_ext(rel, ".wav"))) return 0;
 
     char stage_f[ZL_PATH_MAX];
     zl_path_join(stage_f, sizeof(stage_f), s->stage_dir, rel);
@@ -667,6 +679,19 @@ static int split_stage_cb(const ZlWalkEntry *ent, void *ctx) {
 
     /* Split Full-Game composite main menu button definitions out of Patch-Only resources_extra.xml */
     if (zl_stricmp(rel, "properties/resources_extra.xml") == 0) {
+        if (s->is_full_game && file_contains_ci_small(stage_f, 262144u, "ZuLuxer")) {
+            char mod_rxml[ZL_PATH_MAX], patch_rxml[ZL_PATH_MAX];
+            zl_path_join(mod_rxml, sizeof(mod_rxml), s->mod_dst, "properties/resources_extra.xml");
+            zl_path_join(patch_rxml, sizeof(patch_rxml), s->patch_dst, "properties/resources_extra.xml");
+            if (!zl_copy_file(stage_f, mod_rxml) ||
+                !rewrite_fullcopy_to_delta_only(stage_f, patch_rxml)) {
+                s->ok = false;
+                return -1;
+            }
+            s->mod_files++;
+            s->patch_files++;
+            return 0;
+        }
         if (s->is_full_game && file_contains_ci_small(stage_f, 262144u, "id=\"MM_BUTTON\"")) {
             char mod_rxml[ZL_PATH_MAX], patch_rxml[ZL_PATH_MAX];
             zl_path_join(mod_rxml, sizeof(mod_rxml), s->mod_dst, "properties/resources_extra.xml");

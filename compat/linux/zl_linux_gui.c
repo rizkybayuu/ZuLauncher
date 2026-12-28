@@ -72,6 +72,7 @@ static int             g_modal_h = 280;
 static char            g_self_dir[ZL_PATH_MAX] = {0};
 static char          **g_orig_argv = NULL;
 static volatile int    g_worker_active = 0;
+static volatile pid_t  g_game_pid = 0;
 static volatile int    g_dirty = 1;
 static volatile int    g_main_dirty = 1;
 static volatile int    g_modal_dirty = 0;
@@ -950,8 +951,20 @@ static void *worker_thread_main(void *arg) {
                 execv(runner_bin, (char *const *)av);
                 _exit(127);
             } else if (pid > 0) {
+                g_game_pid = pid;
+                pthread_mutex_lock(&g_ui_mtx);
+                g_ui.game_running = true;
+                pthread_mutex_unlock(&g_ui_mtx);
+                g_main_dirty = 1;
+                g_dirty = 1;
                 int st = 0;
                 waitpid(pid, &st, 0);
+                g_game_pid = 0;
+                pthread_mutex_lock(&g_ui_mtx);
+                g_ui.game_running = false;
+                pthread_mutex_unlock(&g_ui_mtx);
+                g_main_dirty = 1;
+                g_dirty = 1;
                 ok = true;
             }
         }
@@ -1163,6 +1176,14 @@ static bool handle_pending_action_unlocked(void) {
             }
             start_worker(WORK_LAUNCH_GAME, "Running Zuma Deluxe...");
             break;
+        case ZL_ACTION_QUIT_GAME: {
+            pid_t p = g_game_pid;
+            if (p > 0) {
+                kill(p, SIGTERM);
+                zl_ui_push_log(&g_ui, "[LAUNCH] Stopping Zuma Deluxe...");
+            }
+            break;
+        }
         case ZL_ACTION_TOGGLE_THEME:
             if (g_ui.cfg.theme == ZL_THEME_SYSTEM) {
                 zl_ui_set_system_dark(&g_ui, detect_system_dark_hint() != 0);

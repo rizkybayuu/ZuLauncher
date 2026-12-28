@@ -218,6 +218,7 @@ static const zc_dll_import_def_t g_new_dlls[] = {
     { "zumacustompath.dll",  false, 1, { "ZCP_IsActive" } },
     { "zumacolorramp.dll",   false, 1, { "ZCR_IsActive" } },
     { "zumaachievement.dll", false, 1, { "ZAC_IsActive" } },
+    { "zumaextraadv.dll", false, 1, { "ZEA_IsActive" } },
 };
 
 static bool desc_is_dll_name(const zc_pe_t *pe, uint32_t name_rva, const char *target_dll) {

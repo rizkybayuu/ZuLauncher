@@ -181,6 +181,7 @@ static const char *rcdata_id_to_relpath(uint16_t id) {
         case 2020: return "modules/zumacustompath.dll";
         case 2021: return "modules/zumacolorramp.dll";
         case 2022: return "modules/zumaachievement.dll";
+        case 2023: return "modules/zumaextraadv.dll";
 
         case 2100: return "patch-only/properties/layout.xml";
         case 2101: return "patch-only/properties/overlay.xml";

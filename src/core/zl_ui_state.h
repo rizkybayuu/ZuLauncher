@@ -58,6 +58,7 @@ typedef enum {
     ZL_ACTION_SETUP_SEPARATE,
     ZL_ACTION_RUN_ZC_INSTALL,
     ZL_ACTION_LAUNCH_GAME,
+    ZL_ACTION_QUIT_GAME,
     ZL_ACTION_TOGGLE_THEME,
     ZL_ACTION_SAVE_CFG,
     ZL_ACTION_GRANT_STORAGE,
@@ -190,6 +191,7 @@ typedef struct {
     ZlZcInstallOpts     zc_opts;
     ZlZcInstallOpts     zlx_opts;
     bool                busy;
+    bool                game_running;
     char                busy_title[128];
     char                status_line[256];
     char                logs[ZL_MAX_LOG_LINES][256];

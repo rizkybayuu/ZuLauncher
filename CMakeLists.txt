@@ -66,7 +66,7 @@ target_compile_definitions(ZuLauncher PRIVATE
 )
 
 target_compile_options(ZuLauncher PRIVATE
-    -m32 -O2
+    -m32 -O2 -fno-omit-frame-pointer
     -march=i686 -mno-sse -mno-sse2 -mstackrealign
     -Wall -Wextra
     -Wno-unused-parameter

@@ -1539,6 +1539,8 @@ static void on_click_zlx_install_go(Clay_ElementId id, Clay_PointerData pd, void
         }
         st->zlx_opts.is_zuluxer = true;
         st->zlx_opts.full_game = true;
+        st->zlx_opts.target_w = 1200;
+        st->zlx_opts.target_h = 675;
         st->modal = ZL_MODAL_NONE;
         st->pending_action = ZL_ACTION_RUN_ZULUXER_INSTALL;
     }
@@ -2375,12 +2377,6 @@ static void on_click_close_menu(Clay_ElementId id, Clay_PointerData pd, void *ud
     }
 }
 
-static void on_click_close_zc_combo(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id;
-    ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) st->open_zc_combo = 0;
-}
-
 static void on_click_close_pref_combo(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
@@ -2496,81 +2492,6 @@ static void on_click_zc_ed_lite(Clay_ElementId id, Clay_PointerData pd, void *ud
         sync_local_pkg_autodetect(st);
     }
 }
-static void on_click_zc_mode_fullgame(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id;
-    ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
-        ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
-        o->full_game = true;
-        o->target_w = 1200;
-        o->target_h = 675;
-        o->official_spheres = true;
-        st->zc_res_preset = 1;
-        st->open_zc_combo = 0;
-    }
-}
-static void on_click_zc_mode_patchonly(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id;
-    ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
-        ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
-        o->full_game = false;
-        st->open_zc_combo = 0;
-    }
-}
-static void on_click_zc_combo_res(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id;
-    ZlUiState *st = (ZlUiState *)ud;
-    ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !o->full_game) {
-        st->open_zc_combo = (st->open_zc_combo == 1) ? 0 : 1;
-    }
-}
-static void on_click_zc_combo_sph(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id;
-    ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->zc_opts.full_game) {
-        st->open_zc_combo = (st->open_zc_combo == 2) ? 0 : 2;
-    }
-}
-static void on_click_zc_res_640(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id;
-    ZlUiState *st = (ZlUiState *)ud;
-    ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !o->full_game) {
-        st->zc_res_preset = 0; o->target_w = 640; o->target_h = 480; st->open_zc_combo = 0;
-    }
-}
-static void on_click_zc_res_1200(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id;
-    ZlUiState *st = (ZlUiState *)ud;
-    ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !o->full_game) {
-        st->zc_res_preset = 1; o->target_w = 1200; o->target_h = 675; st->open_zc_combo = 0;
-    }
-}
-static void on_click_zc_res_1920(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id;
-    ZlUiState *st = (ZlUiState *)ud;
-    ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !o->full_game) {
-        st->zc_res_preset = 2; o->target_w = 1920; o->target_h = 1080; st->open_zc_combo = 0;
-    }
-}
-static void on_click_zc_sph_official(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id;
-    ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->zc_opts.full_game) {
-        st->zc_opts.official_spheres = true; st->open_zc_combo = 0;
-    }
-}
-static void on_click_zc_sph_legacy(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id;
-    ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->zc_opts.full_game) {
-        st->zc_opts.official_spheres = false; st->open_zc_combo = 0;
-    }
-}
 static void on_click_zc_src_online(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
@@ -2585,6 +2506,11 @@ static void on_click_zc_start(Clay_ElementId id, Clay_PointerData pd, void *ud) 
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
+        st->zc_opts.full_game = true;
+        st->zc_opts.target_w = 1200;
+        st->zc_opts.target_h = 675;
+        st->zc_opts.official_spheres = true;
+        st->zc_res_preset = 1;
         st->open_zc_combo = 0;
         st->modal = ZL_MODAL_NONE;
         snprintf(st->busy_title, sizeof(st->busy_title), "Installing ZuCompleluxe...");
@@ -3015,11 +2941,11 @@ bool zl_ui_get_modal_spec(const ZlUiState *st, int *out_kind, char *out_title, s
             break;
         case ZL_MODAL_ZC_INSTALL:
             ttl = "Install ZuCompleluxe / Zuma Compleluxe";
-            w = 560; h = 340;
+            w = 560; h = 308;
             break;
         case ZL_MODAL_ZULUXER_INSTALL:
             ttl = "Install ZuLuxer / Zuma Luxor Enhanced";
-            w = 560; h = 340;
+            w = 560; h = 308;
             break;
         case ZL_MODAL_GITHUB:
             ttl = "Connect to GitHub";
@@ -3390,22 +3316,11 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
     } else if (st->modal == ZL_MODAL_ZULUXER_INSTALL) {
         static char s_zlx_src_note[320];
         static char s_zlx_mjz_note[320];
-        static char s_zlx_res_disp[128];
-        bool is_full_game = st->zlx_opts.full_game;
         bool use_local = st->zlx_opts.from_local_file;
         char mjz_p[ZL_PATH_MAX], mjz_err[192];
         bool mjz_ok = zl_validate_luxor_source(st->zlx_opts.luxor_path, mjz_p, sizeof(mjz_p), mjz_err, sizeof(mjz_err));
         bool can_go = mjz_ok && (!use_local || st->zlx_opts.local_pkg_path[0] != '\0');
-
-        if (is_full_game) {
-            snprintf(s_zlx_res_disp, sizeof(s_zlx_res_disp), "1200x675 - Zuma Luxor Enhanced (16:9 HD) [Locked]");
-        } else if (st->zc_res_preset == 0 || st->zlx_opts.target_w == 640) {
-            snprintf(s_zlx_res_disp, sizeof(s_zlx_res_disp), "1. Vanilla Default (640x480)");
-        } else if (st->zc_res_preset == 1 || st->zlx_opts.target_w == 1200) {
-            snprintf(s_zlx_res_disp, sizeof(s_zlx_res_disp), "2. Zuma Luxor Enhanced Standard (1200x675)");
-        } else {
-            snprintf(s_zlx_res_disp, sizeof(s_zlx_res_disp), "3. Full HD Widescreen (1920x1080)");
-        }
+        const char *zlx_res_disp = "1200x675 - Zuma Luxor Enhanced (16:9 HD) [Locked]";
 
         if (use_local) {
             if (st->zlx_opts.local_pkg_path[0]) {
@@ -3448,25 +3363,13 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                 .backgroundColor = c_col(pal->card_border)
             }) {}
 
-            CLAY(CLAY_ID("ZLXRowMode"), {
-                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
-            }) {
-                CLAY(CLAY_ID("ZLXLblMode"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
-                    CLAY_TEXT(CLAY_STRING("Mode:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
-                }
-                build_zc_btn("BtnZlxModeFG", 0, "Full-Game", is_full_game ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
-                             true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_mode_fullgame, st);
-                build_zc_btn("BtnZlxModePO", 0, "Patch-Only", !is_full_game ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
-                             true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_mode_patchonly, st);
-            }
-
             CLAY(CLAY_ID("ZLXRowRes"), {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
             }) {
                 CLAY(CLAY_ID("ZLXLblRes"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
                     CLAY_TEXT(CLAY_STRING("Resolution:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
                 }
-                render_combobox("ZLXComboRes", s_zlx_res_disp, is_full_game, st->open_zc_combo == 1, pal, dark, on_click_zc_combo_res, st);
+                render_combobox("ZLXComboRes", zlx_res_disp, true, false, pal, dark, NULL, st);
             }
 
             CLAY(CLAY_ID("ZLXRowSrc"), {
@@ -3537,25 +3440,10 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
         }
     } else if (st->modal == ZL_MODAL_ZC_INSTALL) {
         static char s_src_note[320];
-        static char s_res_disp[128];
         bool is_lite = st->zc_opts.is_lite;
-        bool is_full_game = st->zc_opts.full_game;
-        bool off_sph = is_full_game ? true : st->zc_opts.official_spheres;
         bool use_local = st->zc_opts.from_local_file;
-
-        if (is_full_game) {
-            snprintf(s_res_disp, sizeof(s_res_disp), "1200x675 - Zuma Compleluxe (16:9 HD) [Locked]");
-        } else if (st->zc_res_preset == 0 || st->zc_opts.target_w == 640) {
-            snprintf(s_res_disp, sizeof(s_res_disp), "1. Vanilla Default (640x480)");
-        } else if (st->zc_res_preset == 1 || st->zc_opts.target_w == 1200) {
-            snprintf(s_res_disp, sizeof(s_res_disp), "2. Zuma Compleluxe Standard (1200x675)");
-        } else {
-            snprintf(s_res_disp, sizeof(s_res_disp), "3. Full HD Widescreen (1920x1080)");
-        }
-        const char *sph_disp = is_full_game
-            ? "Zuma Compleluxe Standard Assets [Locked]"
-            : (off_sph ? "1. Official Handcrafted Extra Spheres [Default]"
-                       : "2. Legacy Algorithmic Color Transformation (LUT)");
+        const char *res_disp = "1200x675 - Zuma Compleluxe (16:9 HD) [Locked]";
+        const char *sph_disp = "Zuma Compleluxe Standard Assets [Locked]";
 
         if (use_local) {
             if (st->zc_opts.local_pkg_path[0]) {
@@ -3611,25 +3499,13 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                              true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_ed_full, st);
             }
 
-            CLAY(CLAY_ID("ZCRowMode"), {
-                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
-            }) {
-                CLAY(CLAY_ID("ZCLblMode"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
-                    CLAY_TEXT(CLAY_STRING("Mode:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
-                }
-                build_zc_btn("BtnZcModeFG", 0, "Full-Game", is_full_game ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
-                             true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_mode_fullgame, st);
-                build_zc_btn("BtnZcModePO", 0, "Patch-Only", !is_full_game ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
-                             true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_mode_patchonly, st);
-            }
-
             CLAY(CLAY_ID("ZCRowRes"), {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
             }) {
                 CLAY(CLAY_ID("ZCLblRes"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
                     CLAY_TEXT(CLAY_STRING("Resolution:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
                 }
-                render_combobox("ZCComboRes", s_res_disp, is_full_game, st->open_zc_combo == 1, pal, dark, on_click_zc_combo_res, st);
+                render_combobox("ZCComboRes", res_disp, true, false, pal, dark, NULL, st);
             }
 
             CLAY(CLAY_ID("ZCRowSph"), {
@@ -3638,7 +3514,7 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                 CLAY(CLAY_ID("ZCLblSph"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
                     CLAY_TEXT(CLAY_STRING("Ball Spheres:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
                 }
-                render_combobox("ZCComboSph", sph_disp, is_full_game, st->open_zc_combo == 2, pal, dark, on_click_zc_combo_sph, st);
+                render_combobox("ZCComboSph", sph_disp, true, false, pal, dark, NULL, st);
             }
 
             CLAY(CLAY_ID("ZCRowSrc"), {
@@ -3683,80 +3559,6 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                          88.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
             build_zc_btn("BtnZcStart", 0, "Install Now", ZL_BTN_PRIMARY_GREEN, can_start,
                          116.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_zc_start, st);
-        }
-
-        if (st->open_zc_combo != 0) {
-            CLAY(CLAY_ID("ZCDropComboBg"), {
-                .floating = { .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = 115 },
-                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0) } }
-            }) {
-                Clay_OnHover(on_click_close_zc_combo, st);
-            }
-            Clay_ElementId anc = (st->open_zc_combo == 1) ? CLAY_ID("ZCComboRes") : CLAY_ID("ZCComboSph");
-            Clay_ElementData aed = Clay_GetElementData(anc);
-            float dd_w = (aed.found && aed.boundingBox.width > 100.0f) ? aed.boundingBox.width : 320.0f;
-            uint32_t dd_bg = dark ? 0x20242CFFu : 0xFFFFFFFFu;
-            uint32_t dd_sel = dark ? 0x2D3C55FFu : 0xD7E6FCFFu;
-            CLAY(CLAY_ID("ZCDropdownPopup"), {
-                .layout = {
-                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                    .sizing = { CLAY_SIZING_FIXED(dd_w), CLAY_SIZING_FIT(24) },
-                    .padding = { 2, 2, 2, 2 },
-                    .childGap = 1
-                },
-                .backgroundColor = c_col(dd_bg),
-                .cornerRadius = CLAY_CORNER_RADIUS(4),
-                .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->text_accent_blue) },
-                .floating = {
-                    .attachTo = CLAY_ATTACH_TO_ELEMENT_WITH_ID,
-                    .parentId = anc.id,
-                    .attachPoints = { .element = CLAY_ATTACH_POINT_LEFT_TOP, .parent = CLAY_ATTACH_POINT_LEFT_BOTTOM },
-                    .offset = { 0, 1 },
-                    .zIndex = 120
-                }
-            }) {
-                if (st->open_zc_combo == 1) {
-                    const char *r_opts[3] = {
-                        "1. Vanilla Default (640x480)",
-                        "2. Zuma Compleluxe Standard (1200x675)",
-                        "3. Full HD Widescreen (1920x1080)"
-                    };
-                    void (*r_cbs[3])(Clay_ElementId, Clay_PointerData, void *) = {
-                        on_click_zc_res_640, on_click_zc_res_1200, on_click_zc_res_1920
-                    };
-                    for (int ri = 0; ri < 3; ++ri) {
-                        Clay_ElementId oid = CLAY_IDI("ZCROpt", (uint32_t)ri);
-                        bool hi = (st->zc_res_preset == ri) || Clay_PointerOver(oid);
-                        CLAY(oid, {
-                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(22) }, .padding = { 8, 8, 0, 0 }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } },
-                            .backgroundColor = hi ? c_col(dd_sel) : (Clay_Color){ 0, 0, 0, 0 }
-                        }) {
-                            Clay_OnHover(r_cbs[ri], st);
-                            CLAY_TEXT(c_str(r_opts[ri]), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_primary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
-                        }
-                    }
-                } else {
-                    const char *s_opts[2] = {
-                        "1. Official Handcrafted Extra Spheres [Default]",
-                        "2. Legacy Algorithmic Color Transformation (LUT)"
-                    };
-                    void (*s_cbs[2])(Clay_ElementId, Clay_PointerData, void *) = {
-                        on_click_zc_sph_official, on_click_zc_sph_legacy
-                    };
-                    for (int si = 0; si < 2; ++si) {
-                        Clay_ElementId oid = CLAY_IDI("ZCSOpt", (uint32_t)si);
-                        bool sel = (si == 0) ? st->zc_opts.official_spheres : !st->zc_opts.official_spheres;
-                        bool hi = sel || Clay_PointerOver(oid);
-                        CLAY(oid, {
-                            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(22) }, .padding = { 8, 8, 0, 0 }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } },
-                            .backgroundColor = hi ? c_col(dd_sel) : (Clay_Color){ 0, 0, 0, 0 }
-                        }) {
-                            Clay_OnHover(s_cbs[si], st);
-                            CLAY_TEXT(c_str(s_opts[si]), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_primary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
-                        }
-                    }
-                }
-            }
         }
     } else if (st->modal == ZL_MODAL_GITHUB || st->modal == ZL_MODAL_GITLAB) {
         int prov = (st->modal == ZL_MODAL_GITLAB) ? ZL_PROV_GITLAB : ZL_PROV_GITHUB;

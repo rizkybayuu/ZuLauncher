@@ -683,14 +683,25 @@ static bool linux_run_zc_patcher(const char *pkg_or_exe_path, const char *assets
             dup2(pfd[1], STDERR_FILENO);
             close(pfd[1]);
             setenv("APPIMAGE_EXTRACT_AND_RUN", "1", 1);
-            char *const av[] = {
-                (char *)pkg_or_exe_path,
-                (char *)"patch",
-                (char *)stage_dir,
-                (char *)"--luxor-dir",
-                (char *)opts->luxor_path,
-                NULL
-            };
+            char res_arg[32];
+            snprintf(res_arg, sizeof(res_arg), "%dx%d",
+                     opts->target_w > 0 ? opts->target_w : 1200,
+                     opts->target_h > 0 ? opts->target_h : 675);
+            char *av[12];
+            int ac = 0;
+            av[ac++] = (char *)pkg_or_exe_path;
+            av[ac++] = (char *)"patch";
+            av[ac++] = (char *)stage_dir;
+            av[ac++] = (char *)"--luxor-dir";
+            av[ac++] = (char *)opts->luxor_path;
+            if (opts->full_game) {
+                av[ac++] = (char *)"--full-game";
+            } else {
+                av[ac++] = (char *)"--patch-only";
+                av[ac++] = (char *)"--res";
+                av[ac++] = res_arg;
+            }
+            av[ac] = NULL;
             execv(pkg_or_exe_path, av);
             perror("execv ZuLuxer failed");
             _exit(127);

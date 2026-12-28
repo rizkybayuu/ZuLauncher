@@ -1132,6 +1132,92 @@ bool zl_validate_luxor_source(
     return true;
 }
 
+static bool pick_zuluxer_host_asset_url(
+    const char *release_json,
+    char *out_url,
+    size_t out_cap,
+    char *out_tag,
+    size_t tag_cap
+) {
+    if (!release_json || !out_url || out_cap == 0) return false;
+    out_url[0] = '\0';
+    if (out_tag && tag_cap > 0) {
+        out_tag[0] = '\0';
+        extract_json_str_after(release_json, "\"tag_name\"", out_tag, tag_cap, NULL);
+    }
+
+    int best_score = -1;
+    char best_url[1024] = { 0 };
+    const char *keys[] = { "\"browser_download_url\"", "\"direct_asset_url\"", "\"url\"" };
+
+    for (size_t ki = 0; ki < sizeof(keys) / sizeof(keys[0]); ++ki) {
+        const char *cur = release_json;
+        char url[1024];
+        const char *next = NULL;
+        while (extract_json_str_after(cur, keys[ki], url, sizeof(url), &next) != NULL) {
+            cur = next;
+            if (strncmp(url, "http", 4) != 0) continue;
+            const char *slash = strrchr(url, '/');
+            const char *fname = slash ? (slash + 1) : url;
+            if (ci_ends_with(fname, ".asc") || ci_contains(fname, "SHA256SUMS") || ci_contains(fname, "KEYS")) {
+                continue;
+            }
+            int score = -1;
+#if defined(_WIN32)
+            if (ci_contains(fname, "windows") && ci_ends_with(fname, ".zip")) score = 120;
+            else if (ci_ends_with(fname, ".exe")) score = 110;
+#elif defined(__APPLE__)
+            if (ci_contains(fname, "macos") && ci_ends_with(fname, ".tar.gz")) score = 120;
+#elif defined(__ANDROID__)
+            if (ci_contains(fname, "android") && ci_ends_with(fname, ".zip")) score = 120;
+            else if (ci_ends_with(fname, ".apk")) score = 110;
+#else
+            if (ci_contains(fname, "linux") && (ci_ends_with(fname, ".tar.gz") || ci_ends_with(fname, ".tgz"))) score = 120;
+            else if (ci_ends_with(fname, ".AppImage")) score = 110;
+#endif
+            if (score <= 0) continue;
+            if (ki == 2) score -= 5;
+            if (score > best_score) {
+                best_score = score;
+                snprintf(best_url, sizeof(best_url), "%s", url);
+            }
+        }
+    }
+
+    if (best_score <= 0 || !best_url[0]) return false;
+    snprintf(out_url, out_cap, "%s", best_url);
+    return true;
+}
+
+typedef struct {
+    const char *root;
+    char found[ZL_PATH_MAX];
+} ZlxFindExecCtx;
+
+static int find_zuluxer_exec_cb(const ZlWalkEntry *e, void *ctx) {
+    ZlxFindExecCtx *fc = (ZlxFindExecCtx *)ctx;
+    if (!e || fc->found[0]) return 1;
+    const char *bn = zl_path_basename(e->rel_path);
+    if (!bn || !bn[0]) return 0;
+#if defined(_WIN32)
+    if (!e->is_dir && ci_ends_with(bn, ".exe")) {
+        zl_path_join(fc->found, sizeof(fc->found), fc->root, e->rel_path);
+        return 1;
+    }
+#elif defined(__APPLE__)
+    if (e->is_dir && ci_ends_with(bn, ".app")) {
+        zl_path_join(fc->found, sizeof(fc->found), fc->root, e->rel_path);
+        return 1;
+    }
+#else
+    if (!e->is_dir && (ci_ends_with(bn, ".AppImage") || zl_stricmp(bn, "ZuLuxer") == 0)) {
+        zl_path_join(fc->found, sizeof(fc->found), fc->root, e->rel_path);
+        return 1;
+    }
+#endif
+    return 0;
+}
+
 bool zl_install_zuluxer(
     const char *game_root,
     const ZlZcInstallOpts *opts,
@@ -1167,37 +1253,77 @@ bool zl_install_zuluxer(
         }
         snprintf(pkg_path, sizeof(pkg_path), "%s", opts->local_pkg_path);
     } else if (hooks->http && hooks->http->request_mem && hooks->http->download_file) {
-        char *json = NULL;
-        size_t jlen = 0;
-        long code = 0;
-        char rel_url[512];
-        snprintf(rel_url, sizeof(rel_url), "https://api.github.com/repos/%s/releases/latest", ZL_ZULUXER_REPO);
-        if (logger) logger("[NET] Checking latest ZuLuxer release on GitHub...", log_ctx);
-        if (hooks->http->request_mem(rel_url, NULL, "application/vnd.github+json", &code, &json, &jlen, hooks->http->ctx) &&
-            json && code == 200) {
-            char dl_url[512] = {0}, tag[64] = {0};
-            if (zl_pick_release_asset_url(json, false, false, dl_url, sizeof(dl_url), tag, sizeof(tag)) && dl_url[0]) {
-                const char *bn = zl_path_basename(dl_url);
-                if (!bn || !bn[0]) bn = "ZuLuxer.AppImage";
-                zl_path_join(pkg_path, sizeof(pkg_path), tmp_root, bn);
-                long dcode = 0;
-                if (logger) {
-                    char msg[320];
-                    snprintf(msg, sizeof(msg), "[NET] Downloading %s (%s)...", bn, tag[0] ? tag : "latest");
-                    logger(msg, log_ctx);
-                }
-                if (!hooks->http->download_file(dl_url, NULL, "application/octet-stream", pkg_path, &dcode, hooks->http->ctx) || dcode != 200) {
-                    pkg_path[0] = '\0';
+        const char *endpoints[2][3] = {
+            { "GitHub", "https://api.github.com/repos/rizkybayuu/ZuLuxer/releases/latest", "application/vnd.github+json" },
+            { "GitLab", "https://gitlab.com/api/v4/projects/rizkybayuu%2FZuLuxer/releases/permalink/latest", "application/json" },
+        };
+        for (int ei = 0; ei < 2 && !pkg_path[0]; ++ei) {
+            char *json = NULL;
+            size_t jlen = 0;
+            long code = 0;
+            if (logger) {
+                char m[160];
+                snprintf(m, sizeof(m), "[NET] Checking latest ZuLuxer release on %s...", endpoints[ei][0]);
+                logger(m, log_ctx);
+            }
+            if (hooks->http->request_mem(endpoints[ei][1], NULL, endpoints[ei][2], &code, &json, &jlen, hooks->http->ctx) &&
+                json && code == 200) {
+                char dl_url[1024] = {0}, tag[64] = {0};
+                if (pick_zuluxer_host_asset_url(json, dl_url, sizeof(dl_url), tag, sizeof(tag)) && dl_url[0]) {
+                    const char *bn = zl_path_basename(dl_url);
+                    if (!bn || !bn[0]) bn = "ZuLuxer.tar.gz";
+                    zl_path_join(pkg_path, sizeof(pkg_path), tmp_root, bn);
+                    long dcode = 0;
+                    if (logger) {
+                        char msg[320];
+                        snprintf(msg, sizeof(msg), "[NET] Downloading %s (%s)...", bn, tag[0] ? tag : "latest");
+                        logger(msg, log_ctx);
+                    }
+                    if (!hooks->http->download_file(dl_url, NULL, "application/octet-stream", pkg_path, &dcode, hooks->http->ctx) || dcode != 200) {
+                        pkg_path[0] = '\0';
+                    }
                 }
             }
+            free(json);
         }
-        free(json);
     }
 
     if (!pkg_path[0]) {
-        if (logger) logger("[ERROR] No ZuLuxer package found online. Choose 'Local File...' to install a downloaded ZuLuxer.AppImage.", log_ctx);
+        if (logger) logger("[ERROR] No compatible ZuLuxer package found online. Choose 'Local File...' to install a downloaded ZuLuxer package.", log_ctx);
         zl_rm_tree(tmp_root);
         return false;
+    }
+
+    char exec_path[ZL_PATH_MAX];
+    snprintf(exec_path, sizeof(exec_path), "%s", pkg_path);
+    if (zl_archive_is_supported(pkg_path)) {
+        char unpack_dir[ZL_PATH_MAX], aerr[256] = {0};
+        zl_path_join(unpack_dir, sizeof(unpack_dir), tmp_root, "unpacked");
+        zl_mkdir_p(unpack_dir);
+        if (logger) {
+            char msg[320];
+            snprintf(msg, sizeof(msg), "[UNPACK] Extracting %s...", zl_path_basename(pkg_path));
+            logger(msg, log_ctx);
+        }
+        if (!zl_archive_extract_to_dir(pkg_path, unpack_dir, aerr, sizeof(aerr))) {
+            if (logger) {
+                char msg[360];
+                snprintf(msg, sizeof(msg), "[ERROR] Failed extracting ZuLuxer archive: %s", aerr[0] ? aerr : "unknown error");
+                logger(msg, log_ctx);
+            }
+            zl_rm_tree(tmp_root);
+            return false;
+        }
+        ZlxFindExecCtx fc;
+        memset(&fc, 0, sizeof(fc));
+        fc.root = unpack_dir;
+        zl_walk_dir(unpack_dir, find_zuluxer_exec_cb, &fc);
+        if (!fc.found[0]) {
+            if (logger) logger("[ERROR] Extracted ZuLuxer archive does not contain a runnable ZuLuxer binary for this OS.", log_ctx);
+            zl_rm_tree(tmp_root);
+            return false;
+        }
+        snprintf(exec_path, sizeof(exec_path), "%s", fc.found);
     }
 
     if (logger) logger("[STAGE] Preparing isolated copy of Vanilla Zuma for ZuLuxer...", log_ctx);
@@ -1220,7 +1346,7 @@ bool zl_install_zuluxer(
     }
 
     if (logger) logger("[PATCH] Running ZuLuxer patcher inside isolated staging...", log_ctx);
-    bool patched = hooks->run_patcher(pkg_path, "", stage_dir, &eff, logger, log_ctx);
+    bool patched = hooks->run_patcher(exec_path, "", stage_dir, &eff, logger, log_ctx);
     if (!patched) {
         if (logger) logger("[ERROR] ZuLuxer patcher failed in staging.", log_ctx);
         zl_rm_tree(tmp_root);

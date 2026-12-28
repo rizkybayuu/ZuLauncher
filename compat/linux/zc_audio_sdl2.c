@@ -415,7 +415,7 @@ static openmpt_module *create_openmpt_mod_locked_helper(const uint8_t *data, siz
 uint32_t zc_audio_music_load_mem(const void *data, size_t size, int loop, const char *native_lib_dir) {
     const char *nld = (native_lib_dir && native_lib_dir[0]) ? native_lib_dir : g_native_lib_dir;
     zc_audio_engine_init(nld);
-    if (!data || size == 0u || size > 64u * 1024u * 1024u) return 0u;
+    if (!data || size == 0u || size > 512u * 1024u * 1024u) return 0u;
     if (!ensure_openmpt_loaded(nld)) return 0u;
 
     uint8_t *raw_copy = (uint8_t *)malloc(size);
@@ -474,7 +474,7 @@ uint32_t zc_audio_music_load_file(const char *mo3_path, int loop, const char *na
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     rewind(f);
-    if (sz <= 0 || sz > 64L * 1024L * 1024L) {
+    if (sz <= 0 || sz > 512L * 1024L * 1024L) {
         fclose(f);
         return 0u;
     }

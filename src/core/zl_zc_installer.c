@@ -677,10 +677,8 @@ static int stage_vanilla_cb(const ZlWalkEntry *ent, void *ctx) {
         if (!zl_mkdir_p(dst)) { c->ok = false; return -1; }
         return 0;
     }
-    /* Copy mutable files (EXE, XMLs, properties) so patching never alters Vanilla via hardlink! */
-    bool mutable_file = ci_ends_with(rel, ".exe") || ci_ends_with(rel, ".xml") ||
-                        ci_ends_with(rel, ".ini") || ci_starts_with(rel, "properties/");
-    bool ok = mutable_file ? zl_copy_file(src, dst) : zl_hardlink_or_copy(src, dst);
+    /* Always copy Vanilla files into isolated staging so patching never mutates Vanilla root via hardlink! */
+    bool ok = zl_copy_file(src, dst);
     if (!ok) { c->ok = false; return -1; }
     return 0;
 }

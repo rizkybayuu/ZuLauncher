@@ -389,9 +389,10 @@ static int resolve_multi_layer(const char *root_dir, const char *rel_path, int w
         }
     }
 
-    /* Strict per-mod cached_images isolation: each mod gets its own extras/mods/<Mod>/cached_images/ */
+    /* Strict per-mod cached_images & sounds/cached_* isolation */
     if (mod_dir[0]) {
-        if (strcasecmp(rel, "cached_images") == 0 || ci_starts_with_local(rel, "cached_images/")) {
+        if (strcasecmp(rel, "cached_images") == 0 || ci_starts_with_local(rel, "cached_images/") ||
+            ci_starts_with_local(rel, "sounds/cached_")) {
             return resolve_vfs_path_internal(mod_dir, rel, want_dir, out_abs, out_cap);
         }
     }
@@ -480,7 +481,8 @@ int zc_vfs_resolve_write_path(const char *root_dir, const char *rel_path, char *
     snprintf(ud_dir, sizeof(ud_dir), "%s", g_overlay_userdata);
     pthread_mutex_unlock(&g_vfs_mtx);
 
-    if (strcasecmp(rel, "cached_images") == 0 || ci_starts_with_local(rel, "cached_images/")) {
+    if (strcasecmp(rel, "cached_images") == 0 || ci_starts_with_local(rel, "cached_images/") ||
+        ci_starts_with_local(rel, "sounds/cached_")) {
         if (mod_dir[0]) {
             snprintf(out_abs, out_cap, "%s/%s", mod_dir, rel);
             return 1;

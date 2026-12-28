@@ -6738,17 +6738,17 @@ static uint32_t guest_resolve_mem_length(const ZcWin32Native *s, uint32_t base_p
 
     if (data_va >= ZC_GUEST_HEAP_BASE && data_va < s->heap_cursor) {
         uint32_t avail = s->heap_cursor - data_va;
-        if (avail > 32u * 1024u * 1024u) avail = 32u * 1024u * 1024u;
+        if (avail > 512u * 1024u * 1024u) avail = 512u * 1024u * 1024u;
         if (va_ok(s, data_va, 1u) && va_ok(s, data_va + avail - 1u, 1u)) return avail;
     }
 
     if (!zc_arena_is_va_committed(&s->arena, data_va)) return 0u;
     uint32_t page_end = (data_va & ~0xFFFu) + 0x1000u;
     uint32_t probe = page_end - data_va;
-    while (probe < 16u * 1024u * 1024u && (uint64_t)data_va + probe < ZC_ARENA_SIZE &&
+    while (probe < 512u * 1024u * 1024u && (uint64_t)data_va + probe < ZC_ARENA_SIZE &&
            zc_arena_is_va_committed(&s->arena, data_va + probe)) {
         uint32_t step = 0x1000u;
-        if (probe + step > 16u * 1024u * 1024u) break;
+        if (probe + step > 512u * 1024u * 1024u) break;
         probe += step;
     }
     return probe;

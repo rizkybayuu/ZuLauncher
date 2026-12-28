@@ -459,6 +459,19 @@ bool zl_rm_tree(const char *path) {
 #endif
 }
 
+bool zl_rename_path(const char *old_path, const char *new_path) {
+    if (!old_path || !old_path[0] || !new_path || !new_path[0]) return false;
+#ifdef _WIN32
+    wchar_t wold[ZL_PATH_MAX];
+    wchar_t wnew[ZL_PATH_MAX];
+    if (MultiByteToWideChar(CP_UTF8, 0, old_path, -1, wold, ZL_PATH_MAX) <= 0) return false;
+    if (MultiByteToWideChar(CP_UTF8, 0, new_path, -1, wnew, ZL_PATH_MAX) <= 0) return false;
+    return MoveFileW(wold, wnew) != 0;
+#else
+    return rename(old_path, new_path) == 0;
+#endif
+}
+
 static int walk_rec(const char *root_dir, const char *rel_prefix, zl_walk_cb cb, void *ctx) {
     char cur_dir[ZL_PATH_MAX];
     if (rel_prefix[0]) {

@@ -145,6 +145,44 @@ bool zl_extras_delete_item(const char *game_root, bool is_patch, const char *nam
     return zl_rm_tree(target);
 }
 
+bool zl_extras_rename_item(const char *game_root, bool is_patch, const char *old_name, const char *new_name, char *err_buf, size_t err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!game_root || !game_root[0] || !old_name || !old_name[0] || !new_name || !new_name[0]) {
+        if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "Invalid item name.");
+        return false;
+    }
+    if (strcmp(new_name, ".") == 0 || strcmp(new_name, "..") == 0 || !zl_path_is_safe_rel(new_name)) {
+        if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "Name contains invalid path characters.");
+        return false;
+    }
+    for (const char *p = new_name; *p; ++p) {
+        if (*p == '/' || *p == '\\' || *p == ':' || *p == '*' || *p == '?' ||
+            *p == '"' || *p == '<' || *p == '>' || *p == '|') {
+            if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "Name cannot contain / \\ : * ? \" < > |");
+            return false;
+        }
+    }
+    if (strcmp(old_name, new_name) == 0) return true;
+
+    char bucket[ZL_PATH_MAX], old_dir[ZL_PATH_MAX], new_dir[ZL_PATH_MAX];
+    zl_path_join(bucket, sizeof(bucket), game_root, is_patch ? ZL_PATCH_REL : ZL_MODS_REL);
+    zl_path_join(old_dir, sizeof(old_dir), bucket, old_name);
+    zl_path_join(new_dir, sizeof(new_dir), bucket, new_name);
+    if (!zl_dir_exists(old_dir)) {
+        if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "Source folder not found.");
+        return false;
+    }
+    if (zl_dir_exists(new_dir) && zl_stricmp(old_name, new_name) != 0) {
+        if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "An item with that name already exists.");
+        return false;
+    }
+    if (!zl_rename_path(old_dir, new_dir)) {
+        if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "Failed to rename folder on disk (check if in use).");
+        return false;
+    }
+    return true;
+}
+
 void zl_config_defaults(ZlConfig *cfg) {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));

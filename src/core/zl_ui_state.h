@@ -40,7 +40,8 @@ typedef enum {
     ZL_MODAL_PROGRESS,
     ZL_MODAL_ABOUT,
     ZL_MODAL_DELETE_CONFIRM,
-    ZL_MODAL_SAFEGUARD
+    ZL_MODAL_SAFEGUARD,
+    ZL_MODAL_RENAME_ITEM
 } ZlModalKind;
 
 typedef enum {
@@ -173,6 +174,19 @@ typedef struct {
     int                 del_confirm_kind;    /* 0=Mod, 1=Patch, 2=Tool (ZuPather) */
     char                del_confirm_name[128];
 
+    /* Right-click context menu for Mods / Patches / ZuPather rows */
+    int                 ctx_menu_kind;       /* 0=none, 1=Mod, 2=Patch, 3=Tool (ZuPather) */
+    int                 ctx_menu_index;
+    char                ctx_menu_name[128];
+    float               ctx_menu_x;
+    float               ctx_menu_y;
+
+    /* Rename modal state */
+    int                 rename_kind;         /* 0=Mod, 1=Patch */
+    char                rename_old_name[128];
+    char                rename_input[128];
+    char                rename_error[160];
+
     ZlZcInstallOpts     zc_opts;
     ZlZcInstallOpts     zlx_opts;
     bool                busy;
@@ -253,6 +267,7 @@ void zl_ui_handle_scroll_ex(ZlUiState *st, float win_w, float win_h, float point
 bool zl_ui_handle_pointer_down(ZlUiState *st, float px, float py);
 bool zl_ui_handle_pointer_move(ZlUiState *st, float px, float py);
 void zl_ui_handle_pointer_up(ZlUiState *st);
+bool zl_ui_handle_right_click(ZlUiState *st, float px, float py);
 
 /* Keyboard & token-input helpers for shortcuts & Connect to GitHub/GitLab modals. */
 void zl_ui_on_text_input(ZlUiState *st, const char *utf8_text);

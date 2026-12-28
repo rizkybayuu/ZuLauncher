@@ -1202,6 +1202,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_app.dirty = true;
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
+        case WM_RBUTTONUP:
+            g_app.mouse_x = (float)GET_X_LPARAM(lParam);
+            g_app.mouse_y = (float)GET_Y_LPARAM(lParam);
+            if (g_app.main_clay_ctx) Clay_SetCurrentContext(g_app.main_clay_ctx);
+            zl_ui_handle_right_click(&g_app.ui, g_app.mouse_x, g_app.mouse_y);
+            g_app.dirty = true;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
         case WM_CAPTURECHANGED:
             if (g_app.ui.scroll_drag_kind != 0) {
                 zl_ui_handle_pointer_up(&g_app.ui);

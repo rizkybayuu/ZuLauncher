@@ -43,6 +43,7 @@ bool zl_read_file_alloc(const char *src, uint8_t **out_buf, size_t *out_size, si
 bool zl_copy_tree(const char *src_dir, const char *dst_dir, bool use_hardlink);
 bool zl_rm_tree(const char *path);
 bool zl_remove_file(const char *path);
+bool zl_rename_path(const char *old_path, const char *new_path);
 
 int  zl_walk_dir(const char *root_dir, zl_walk_cb cb, void *ctx);
 bool zl_files_equal(const char *path_a, const char *path_b);

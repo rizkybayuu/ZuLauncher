@@ -57,6 +57,7 @@ typedef struct {
 
 void zl_extras_scan(const char *game_root, ZlExtrasCatalog *out);
 bool zl_extras_delete_item(const char *game_root, bool is_patch, const char *name);
+bool zl_extras_rename_item(const char *game_root, bool is_patch, const char *old_name, const char *new_name, char *err_buf, size_t err_cap);
 
 void zl_config_defaults(ZlConfig *cfg);
 bool zl_config_load(const char *game_root, ZlConfig *cfg);

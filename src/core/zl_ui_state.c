@@ -617,6 +617,20 @@ void zl_ui_paste_token(ZlUiState *st, const char *clip_text) {
 
 void zl_ui_on_text_input(ZlUiState *st, const char *utf8_text) {
     if (!st || !utf8_text) return;
+    if (st->modal == ZL_MODAL_RENAME_ITEM) {
+        size_t cur = strlen(st->rename_input);
+        for (size_t i = 0; utf8_text[i] && cur + 1 < sizeof(st->rename_input); ++i) {
+            unsigned char c = (unsigned char)utf8_text[i];
+            if (c >= 0x20 && c <= 0x7E &&
+                c != '/' && c != '\\' && c != ':' && c != '*' && c != '?' &&
+                c != '"' && c != '<' && c != '>' && c != '|') {
+                st->rename_input[cur++] = (char)c;
+                st->rename_error[0] = '\0';
+            }
+        }
+        st->rename_input[cur] = '\0';
+        return;
+    }
     if (st->modal != ZL_MODAL_GITHUB && st->modal != ZL_MODAL_GITLAB) return;
     size_t cur = strlen(st->repo_token_input);
     for (size_t i = 0; utf8_text[i] && cur + 1 < sizeof(st->repo_token_input); ++i) {
@@ -658,8 +672,71 @@ static void sync_local_pkg_autodetect(ZlUiState *st) {
     }
 }
 
+static void execute_pending_rename(ZlUiState *st) {
+    if (!st || st->busy) return;
+    char trimmed[128];
+    const char *s = st->rename_input;
+    while (*s == ' ' || *s == '\t') s++;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
+    if (len == 0) {
+        snprintf(st->rename_error, sizeof(st->rename_error), "Name cannot be empty.");
+        return;
+    }
+    if (len >= sizeof(trimmed)) len = sizeof(trimmed) - 1;
+    memcpy(trimmed, s, len);
+    trimmed[len] = '\0';
+
+    if (strcmp(trimmed, st->rename_old_name) == 0) {
+        st->rename_error[0] = '\0';
+        st->modal = ZL_MODAL_NONE;
+        return;
+    }
+
+    char err[160];
+    if (!zl_extras_rename_item(st->game_root, st->rename_kind == 1, st->rename_old_name, trimmed, err, sizeof(err))) {
+        snprintf(st->rename_error, sizeof(st->rename_error), "%s", err[0] ? err : "Failed to rename item.");
+        return;
+    }
+
+    if (st->rename_kind == 0 && strcmp(st->cfg.selected_mod, st->rename_old_name) == 0) {
+        snprintf(st->cfg.selected_mod, sizeof(st->cfg.selected_mod), "%s", trimmed);
+    } else if (st->rename_kind == 1 && strcmp(st->cfg.selected_patch, st->rename_old_name) == 0) {
+        snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", trimmed);
+    }
+
+    char msg[320];
+    snprintf(msg, sizeof(msg), "[RENAME] Renamed %s '%s' -> '%s'.",
+             st->rename_kind == 1 ? "patch" : "mod", st->rename_old_name, trimmed);
+    st->rename_error[0] = '\0';
+    st->modal = ZL_MODAL_NONE;
+    zl_ui_refresh(st);
+    zl_config_save(st->game_root, &st->cfg);
+    zl_ui_push_log(st, msg);
+}
+
 void zl_ui_on_key(ZlUiState *st, int key_code, bool ctrl_down) {
     if (!st) return;
+    if (st->modal == ZL_MODAL_RENAME_ITEM) {
+        if (key_code == 8) { /* Backspace */
+            size_t len = strlen(st->rename_input);
+            if (len > 0) {
+                st->rename_input[len - 1] = '\0';
+                st->rename_error[0] = '\0';
+            }
+            return;
+        }
+        if (key_code == 13) { /* Enter */
+            execute_pending_rename(st);
+            return;
+        }
+        if (key_code == 27) { /* Escape */
+            st->rename_error[0] = '\0';
+            st->modal = ZL_MODAL_NONE;
+            return;
+        }
+        return;
+    }
     if (st->modal == ZL_MODAL_GITHUB || st->modal == ZL_MODAL_GITLAB) {
         int prov = (st->modal == ZL_MODAL_GITLAB) ? ZL_PROV_GITLAB : ZL_PROV_GITHUB;
         if (key_code == 8) { /* Backspace */
@@ -689,6 +766,7 @@ void zl_ui_on_key(ZlUiState *st, int key_code, bool ctrl_down) {
     }
 
     if (key_code == 27) { /* Escape closes menus/dropdowns/modals */
+        if (st->ctx_menu_kind != 0) { st->ctx_menu_kind = 0; return; }
         if (st->open_pref_combo != 0) { st->open_pref_combo = 0; return; }
         if (st->open_zc_combo != 0) { st->open_zc_combo = 0; return; }
         if (st->open_menu != 0) {
@@ -877,6 +955,7 @@ void zl_ui_handle_scroll_ex(ZlUiState *st, float win_w, float win_h, float point
     (void)win_h;
     (void)pointer_x;
     if (!st || (wheel_dx == 0.0f && wheel_dy == 0.0f)) return;
+    st->ctx_menu_kind = 0;
     if (st->modal != ZL_MODAL_NONE) {
         if (wheel_dy != 0.0f) {
             st->modal_scroll_y -= wheel_dy * 34.0f;
@@ -915,7 +994,7 @@ static bool pt_in_clay_elem_sc(Clay_ElementId id, float px, float py) {
 }
 
 bool zl_ui_handle_pointer_down(ZlUiState *st, float px, float py) {
-    if (!st || st->modal != ZL_MODAL_NONE || st->open_menu != 0 || !Clay_GetCurrentContext()) return false;
+    if (!st || st->modal != ZL_MODAL_NONE || st->open_menu != 0 || st->ctx_menu_kind != 0 || !Clay_GetCurrentContext()) return false;
     st->scroll_drag_kind = 0;
 
     if (pt_in_clay_elem_sc(CLAY_ID("ZLConHSBThumb"), px, py)) {
@@ -1062,6 +1141,51 @@ bool zl_ui_handle_pointer_move(ZlUiState *st, float px, float py) {
 void zl_ui_handle_pointer_up(ZlUiState *st) {
     if (!st) return;
     st->scroll_drag_kind = 0;
+}
+
+bool zl_ui_handle_right_click(ZlUiState *st, float px, float py) {
+    if (!st || st->busy || st->modal != ZL_MODAL_NONE || !Clay_GetCurrentContext()) {
+        if (st) st->ctx_menu_kind = 0;
+        return false;
+    }
+    st->open_menu = 0;
+    st->show_view_theme_sub = false;
+    st->show_help_autoupd_sub = false;
+
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLModsScroll"), px, py)) {
+        for (int i = 0; i < st->catalog.mod_count; ++i) {
+            if (pt_in_clay_elem_sc(CLAY_IDI("ModItemRow", (uint32_t)i), px, py)) {
+                st->ctx_menu_kind = 1;
+                st->ctx_menu_index = i;
+                snprintf(st->ctx_menu_name, sizeof(st->ctx_menu_name), "%s", st->catalog.mods[i].name);
+                st->ctx_menu_x = px;
+                st->ctx_menu_y = py;
+                return true;
+            }
+        }
+    }
+    if (pt_in_clay_elem_sc(CLAY_ID("ZLPatchesScroll"), px, py)) {
+        if (st->zupather.installed_locally && pt_in_clay_elem_sc(CLAY_ID("PatchZuPatherRow"), px, py)) {
+            st->ctx_menu_kind = 3;
+            st->ctx_menu_index = 0;
+            snprintf(st->ctx_menu_name, sizeof(st->ctx_menu_name), "ZuPather");
+            st->ctx_menu_x = px;
+            st->ctx_menu_y = py;
+            return true;
+        }
+        for (int i = 0; i < st->catalog.patch_count; ++i) {
+            if (pt_in_clay_elem_sc(CLAY_IDI("PatchItemRow", (uint32_t)i), px, py)) {
+                st->ctx_menu_kind = 2;
+                st->ctx_menu_index = i;
+                snprintf(st->ctx_menu_name, sizeof(st->ctx_menu_name), "%s", st->catalog.patches[i].name);
+                st->ctx_menu_x = px;
+                st->ctx_menu_y = py;
+                return true;
+            }
+        }
+    }
+    st->ctx_menu_kind = 0;
+    return false;
 }
 
 /* ---------- Hover & Click Callbacks ---------- */
@@ -1333,11 +1457,14 @@ static void on_click_mod_none(Clay_ElementId id, Clay_PointerData pd, void *ud) 
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy && st->cfg.selected_mod[0]) {
         st->open_menu = 0;
+        st->ctx_menu_kind = 0;
         st->cfg.selected_mod[0] = '\0';
         sync_mods_mode_from_selection(st);
         zl_config_save(st->game_root, &st->cfg);
         if (!st->mods_mode) {
             zl_ui_push_log(st, "[SELECT] Cleared selection -> switched to Vanilla mode.");
+        } else {
+            zl_ui_push_log(st, "[SELECT] Cleared mod selection.");
         }
     }
 }
@@ -1354,11 +1481,14 @@ static void on_click_patch_none(Clay_ElementId id, Clay_PointerData pd, void *ud
             return;
         }
         st->open_menu = 0;
+        st->ctx_menu_kind = 0;
         st->cfg.selected_patch[0] = '\0';
         sync_mods_mode_from_selection(st);
         zl_config_save(st->game_root, &st->cfg);
         if (!st->mods_mode) {
             zl_ui_push_log(st, "[SELECT] Cleared selection -> switched to Vanilla mode.");
+        } else {
+            zl_ui_push_log(st, "[SELECT] Cleared patch selection.");
         }
     }
 }
@@ -1465,10 +1595,10 @@ static void on_click_mod_item(Clay_ElementId id, Clay_PointerData pd, void *ud) 
     ZlRowCtx *rc = (ZlRowCtx *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !rc->st->busy &&
         rc->index >= 0 && rc->index < rc->st->catalog.mod_count) {
-        if (Clay_PointerOver(CLAY_IDI("DelMod", (uint32_t)rc->index))) return;
         ZlUiState *st = rc->st;
         const char *nm = st->catalog.mods[rc->index].name;
         st->open_menu = 0;
+        st->ctx_menu_kind = 0;
         if (st->mods_mode && strcmp(st->cfg.selected_mod, nm) == 0) {
             st->cfg.selected_mod[0] = '\0';
             sync_mods_mode_from_selection(st);
@@ -1484,23 +1614,27 @@ static void on_click_mod_item(Clay_ElementId id, Clay_PointerData pd, void *ud) 
         }
         snprintf(st->cfg.selected_mod, sizeof(st->cfg.selected_mod), "%s", nm);
         st->mods_mode = true;
+        char msg[256];
         if (is_compleluxe_mod_name(nm)) {
             const char *req_p = find_compleluxe_patch_name(st);
             if (req_p) {
                 snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", req_p);
-                char msg[256];
                 snprintf(msg, sizeof(msg), "[SELECT] Mod: %s (locked required Patch: %s).", nm, req_p);
-                zl_ui_push_log(st, msg);
+            } else {
+                snprintf(msg, sizeof(msg), "[SELECT] Mod: %s.", nm);
             }
         } else if (is_zuluxer_mod_name(nm)) {
             const char *req_p = find_zuluxer_patch_name(st);
             if (req_p) {
                 snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", req_p);
-                char msg[256];
                 snprintf(msg, sizeof(msg), "[SELECT] Mod: %s (locked required Patch: %s).", nm, req_p);
-                zl_ui_push_log(st, msg);
+            } else {
+                snprintf(msg, sizeof(msg), "[SELECT] Mod: %s.", nm);
             }
+        } else {
+            snprintf(msg, sizeof(msg), "[SELECT] Mod: %s.", nm);
         }
+        zl_ui_push_log(st, msg);
         zl_config_save(st->game_root, &st->cfg);
     }
 }
@@ -1510,11 +1644,11 @@ static void on_click_patch_item(Clay_ElementId id, Clay_PointerData pd, void *ud
     ZlRowCtx *rc = (ZlRowCtx *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !rc->st->busy &&
         rc->index >= 0 && rc->index < rc->st->catalog.patch_count) {
-        if (Clay_PointerOver(CLAY_IDI("DelPatch", (uint32_t)rc->index))) return;
         ZlUiState *st = rc->st;
         const char *nm = st->catalog.patches[rc->index].name;
         bool locked = is_patch_locked_by_mod(st);
         st->open_menu = 0;
+        st->ctx_menu_kind = 0;
         if (st->mods_mode && strcmp(st->cfg.selected_patch, nm) == 0) {
             if (locked && patch_matches_selected_mod_lock(st, nm)) {
                 char msg[256];
@@ -1544,6 +1678,11 @@ static void on_click_patch_item(Clay_ElementId id, Clay_PointerData pd, void *ud
         }
         snprintf(st->cfg.selected_patch, sizeof(st->cfg.selected_patch), "%s", nm);
         st->mods_mode = true;
+        {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "[SELECT] Patch: %s.", nm);
+            zl_ui_push_log(st, msg);
+        }
         zl_config_save(st->game_root, &st->cfg);
     }
 }
@@ -1571,30 +1710,53 @@ static void open_remove_safeguard_or_delete(ZlUiState *st, int kind, const char 
     open_safeguard_modal(st, ZL_SAFE_REMOVE_ITEM, 1, true, ttl, hdr, pbox, body, "Remove Permanently", "Cancel", 152.0f);
 }
 
-static void on_click_del_mod(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+static void on_click_close_ctx_menu(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
-    ZlRowCtx *rc = (ZlRowCtx *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !rc->st->busy &&
-        rc->index >= 0 && rc->index < rc->st->catalog.mod_count) {
-        open_remove_safeguard_or_delete(rc->st, 0, rc->st->catalog.mods[rc->index].name);
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st) {
+        st->ctx_menu_kind = 0;
     }
 }
 
-static void on_click_del_patch(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+static void on_click_ctx_rename(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
-    ZlRowCtx *rc = (ZlRowCtx *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !rc->st->busy &&
-        rc->index >= 0 && rc->index < rc->st->catalog.patch_count) {
-        ZlUiState *st = rc->st;
-        const char *nm = st->catalog.patches[rc->index].name;
-        if (is_patch_locked_by_mod(st) && strcmp(st->cfg.selected_patch, nm) == 0) {
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st && !st->busy &&
+        (st->ctx_menu_kind == 1 || st->ctx_menu_kind == 2) && st->ctx_menu_name[0]) {
+        st->rename_kind = (st->ctx_menu_kind == 2) ? 1 : 0;
+        snprintf(st->rename_old_name, sizeof(st->rename_old_name), "%s", st->ctx_menu_name);
+        snprintf(st->rename_input, sizeof(st->rename_input), "%s", st->ctx_menu_name);
+        st->rename_error[0] = '\0';
+        st->ctx_menu_kind = 0;
+        st->modal = ZL_MODAL_RENAME_ITEM;
+    }
+}
+
+static void on_click_ctx_remove(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st && !st->busy &&
+        st->ctx_menu_kind > 0 && st->ctx_menu_name[0]) {
+        int kind = st->ctx_menu_kind;
+        char nm[128];
+        snprintf(nm, sizeof(nm), "%s", st->ctx_menu_name);
+        st->ctx_menu_kind = 0;
+        if (kind == 2 && is_patch_locked_by_mod(st) && strcmp(st->cfg.selected_patch, nm) == 0) {
             char msg[256];
             snprintf(msg, sizeof(msg), "[INFO] Required by %s. Deselect %s first.",
                      st->cfg.selected_mod, st->cfg.selected_mod);
             zl_ui_push_log(st, msg);
             return;
         }
-        open_remove_safeguard_or_delete(st, 1, nm);
+        open_remove_safeguard_or_delete(st, (kind == 3) ? 2 : (kind == 2 ? 1 : 0), nm);
+    }
+}
+
+static void on_click_rename_ok(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st && !st->busy) {
+        execute_pending_rename(st);
     }
 }
 
@@ -2075,15 +2237,7 @@ static void on_click_zp_launch(Clay_ElementId id, Clay_PointerData pd, void *ud)
     (void)id; ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy && st->zupather.installed_locally) {
         st->open_menu = 0;
-        st->modal = ZL_MODAL_NONE;
-        zl_ui_push_log(st, "[ZUPATHER] Launching ZuPather...");
-        st->pending_action = ZL_ACTION_LAUNCH_ZUPATHER;
-    }
-}
-static void on_click_patch_zp_row(Clay_ElementId id, Clay_PointerData pd, void *ud) {
-    (void)id; ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy && st->zupather.installed_locally) {
-        st->open_menu = 0;
+        st->ctx_menu_kind = 0;
         st->modal = ZL_MODAL_NONE;
         zl_ui_push_log(st, "[ZUPATHER] Launching ZuPather...");
         st->pending_action = ZL_ACTION_LAUNCH_ZUPATHER;
@@ -2906,6 +3060,10 @@ bool zl_ui_get_modal_spec(const ZlUiState *st, int *out_kind, char *out_title, s
         case ZL_MODAL_DELETE_CONFIRM:
             ttl = (st->del_confirm_kind == 2) ? "Remove Tool" : (st->del_confirm_kind == 1 ? "Remove Patch" : "Remove Mod");
             w = 480; h = 210;
+            break;
+        case ZL_MODAL_RENAME_ITEM:
+            ttl = (st->rename_kind == 1) ? "Rename Patch" : "Rename Mod";
+            w = 460; h = 210;
             break;
         case ZL_MODAL_SAFEGUARD:
             ttl = st->safe_title[0] ? st->safe_title : "Warning";
@@ -4644,6 +4802,69 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
             build_zc_btn("BtnDelConfirm", 0, "Remove Permanently", ZL_BTN_DANGER, true,
                          152.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_del_confirm_ok, st);
         }
+    } else if (st->modal == ZL_MODAL_RENAME_ITEM) {
+        static char s_ren_path[256];
+        static char s_ren_disp[144];
+        bool is_patch = (st->rename_kind == 1);
+        const char *ren_hdr = is_patch ? "Rename Installed Patch" : "Rename Installed Mod";
+        snprintf(s_ren_path, sizeof(s_ren_path), "extras/%s/%s",
+                 is_patch ? "patch" : "mods",
+                 st->rename_old_name[0] ? st->rename_old_name : "(unknown)");
+        bool caret_on = (((int)(st->caret_anim_t * 2.0f) % 2) == 0);
+        snprintf(s_ren_disp, sizeof(s_ren_disp), "%s%s", st->rename_input, caret_on ? "|" : "");
+
+        CLAY_TEXT(c_str(ren_hdr), CLAY_TEXT_CONFIG({
+            .fontId = 4, .fontSize = 15, .textColor = c_col(pal->text_accent_blue)
+        }));
+        CLAY(CLAY_ID("ZLRenameCard"), {
+            .layout = {
+                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                .padding = { 14, 14, 11, 11 },
+                .childGap = 8
+            },
+            .backgroundColor = c_col(pal->card_bg),
+            .cornerRadius = CLAY_CORNER_RADIUS(6),
+            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
+        }) {
+            CLAY_TEXT(c_str(s_ren_path), CLAY_TEXT_CONFIG({
+                .fontId = 2, .fontSize = 11,
+                .textColor = c_col(pal->text_dim),
+                .wrapMode = CLAY_TEXT_WRAP_NONE
+            }));
+            CLAY(CLAY_ID("ZLRenameInputBox"), {
+                .layout = {
+                    .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(28) },
+                    .padding = { 8, 8, 0, 0 },
+                    .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
+                },
+                .backgroundColor = c_col(dark ? 0x0F1218FFu : 0xFFFFFFFFu),
+                .cornerRadius = CLAY_CORNER_RADIUS(4),
+                .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->text_accent_blue) },
+                .clip = { .horizontal = true }
+            }) {
+                CLAY_TEXT(c_str(s_ren_disp), CLAY_TEXT_CONFIG({
+                    .fontId = 0, .fontSize = 12,
+                    .textColor = c_col(pal->text_primary),
+                    .wrapMode = CLAY_TEXT_WRAP_NONE
+                }));
+            }
+            if (st->rename_error[0]) {
+                CLAY_TEXT(c_str(st->rename_error), CLAY_TEXT_CONFIG({
+                    .fontId = 0, .fontSize = 11,
+                    .textColor = c_col(pal->text_accent_red)
+                }));
+            }
+        }
+        CLAY(CLAY_ID("ZLRenameBtns"), {
+            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+        }) {
+            CLAY(CLAY_ID("ZLRenSp"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
+            build_zc_btn("BtnRenCancel", 0, "Cancel", ZL_BTN_NEUTRAL, true,
+                         88.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
+            build_zc_btn("BtnRenConfirm", 0, "Rename", ZL_BTN_PRIMARY_BLUE, !st->busy,
+                         96.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_rename_ok, st);
+        }
     } else if (st->modal == ZL_MODAL_SAFEGUARD) {
         uint32_t badge_col = st->safe_is_danger ? pal->text_accent_red : (dark ? 0xE58C1EFFu : 0xD27814FFu);
         bool sess_chk = st->safe_chk_perm || st->safe_chk_session;
@@ -5255,10 +5476,6 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                                 .wrapMode = CLAY_TEXT_WRAP_NONE
                                             }));
                                         }
-                                        if (sel || mhov) {
-                                            build_zc_btn("DelMod", (uint32_t)i, "Remove", ZL_BTN_DANGER, !st->busy,
-                                                         58.0f, 18.0f, false, 10, pal, dark, on_click_del_mod, &s_mod_row_ctx[i]);
-                                        }
                                     }
                                 }
                             }
@@ -5331,7 +5548,6 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                                 .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
                                             }
                                         }) {
-                                            Clay_OnHover(on_click_patch_zp_row, st);
                                             CLAY(CLAY_ID("PatchZPDot"), {
                                                 .layout = { .sizing = { CLAY_SIZING_FIXED(7), CLAY_SIZING_FIXED(7) } },
                                                 .backgroundColor = c_col(pal->text_accent_amber),
@@ -5360,8 +5576,6 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                         }
                                         build_zc_btn("BtnPatchZPLaunch", 0, "Launch", ZL_BTN_AMBER, !st->busy,
                                                      50.0f, 18.0f, false, 10, pal, dark, on_click_zp_launch, st);
-                                        build_zc_btn("BtnPatchZPRemove", 0, "Remove", ZL_BTN_DANGER, !st->busy,
-                                                     56.0f, 18.0f, false, 10, pal, dark, on_click_del_zupather, st);
                                     }
                                     CLAY(CLAY_ID("PatchZPSepWrap"), {
                                         .layout = {
@@ -5431,9 +5645,6 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                                                     .fontId = 1, .fontSize = 10, .textColor = c_col(pal->text_accent_blue), .wrapMode = CLAY_TEXT_WRAP_NONE
                                                 }));
                                             }
-                                        } else if (sel || phov) {
-                                            build_zc_btn("DelPatch", (uint32_t)i, "Remove", ZL_BTN_DANGER, !st->busy,
-                                                         58.0f, 18.0f, false, 10, pal, dark, on_click_del_patch, &s_patch_row_ctx[i]);
                                         }
                                     }
                                 }
@@ -5772,6 +5983,45 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                     build_menu_dropdown_item_ex("ZCMHelpAutoOff", 0, "Off", NULL, true, st->cfg.auto_update_mode == 0, false, false, pal, dark, on_click_auto_upd_0, st);
                     build_menu_dropdown_item_ex("ZCMHelpAutoAsk", 0, "Always Ask", NULL, true, st->cfg.auto_update_mode == 1, false, false, pal, dark, on_click_auto_upd_1, st);
                     build_menu_dropdown_item_ex("ZCMHelpAutoOn", 0, "Update Automatically", NULL, true, st->cfg.auto_update_mode == 2, false, false, pal, dark, on_click_auto_upd_2, st);
+                }
+            }
+        }
+
+        /* 6b. Right-Click Context Menu for Mod / Patch / ZuPather rows */
+        if (st->ctx_menu_kind > 0 && st->modal == ZL_MODAL_NONE) {
+            float ctx_w = 148.0f;
+            float ctx_h = (st->ctx_menu_kind == 3) ? 34.0f : 62.0f;
+            float cx = st->ctx_menu_x;
+            float cy = st->ctx_menu_y;
+            if (cx + ctx_w > win_w - 6.0f) cx = win_w - ctx_w - 6.0f;
+            if (cy + ctx_h > win_h - 6.0f) cy = win_h - ctx_h - 6.0f;
+            if (cx < 6.0f) cx = 6.0f;
+            if (cy < ZL_UI_MENU_BAR_H + 2.0f) cy = ZL_UI_MENU_BAR_H + 2.0f;
+            uint32_t cpopup_bd = dark ? 0x374152FFu : 0xB4BECDu;
+
+            CLAY(CLAY_ID("ZLCtxBackdrop"), {
+                .floating = { .attachTo = CLAY_ATTACH_TO_ROOT, .offset = { 0, 0 }, .zIndex = 36 },
+                .layout = { .sizing = { CLAY_SIZING_FIXED(win_w), CLAY_SIZING_FIXED(win_h) } }
+            }) {
+                Clay_OnHover(on_click_close_ctx_menu, st);
+            }
+            CLAY(CLAY_ID("ZLCtxMenuPopup"), {
+                .floating = { .attachTo = CLAY_ATTACH_TO_ROOT, .offset = { cx, cy }, .zIndex = 52 },
+                .layout = {
+                    .sizing = { CLAY_SIZING_FIXED(ctx_w), CLAY_SIZING_FIT(28) },
+                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                    .padding = { 3, 3, 3, 3 },
+                    .childGap = 1
+                },
+                .backgroundColor = c_col(pal->bar_bg),
+                .cornerRadius = CLAY_CORNER_RADIUS(4),
+                .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(cpopup_bd) }
+            }) {
+                if (st->ctx_menu_kind == 1 || st->ctx_menu_kind == 2) {
+                    build_menu_dropdown_item_ex("CtxRename", 0, "Rename", NULL, !st->busy, false, false, false, pal, dark, on_click_ctx_rename, st);
+                    build_menu_dropdown_item_ex("CtxRemove", 0, "Remove", NULL, !st->busy, false, false, false, pal, dark, on_click_ctx_remove, st);
+                } else {
+                    build_menu_dropdown_item_ex("CtxRemove", 0, "Remove", NULL, !st->busy, false, false, false, pal, dark, on_click_ctx_remove, st);
                 }
             }
         }

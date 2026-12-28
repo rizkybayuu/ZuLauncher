@@ -1741,6 +1741,15 @@ int main(int argc, char **argv) {
                         } else if (g_modal_win && ev.button.windowID == main_id) {
                             SDL_RaiseWindow(g_modal_win);
                         }
+                    } else if (ev.button.button == SDL_BUTTON_RIGHT && !g_modal_win && ev.button.windowID == main_id) {
+                        main_mx = (float)ev.button.x;
+                        main_my = (float)ev.button.y;
+                        pthread_mutex_lock(&g_ui_mtx);
+                        Clay_SetCurrentContext(g_main_clay_ctx);
+                        zl_ui_handle_right_click(&g_ui, main_mx, main_my);
+                        pthread_mutex_unlock(&g_ui_mtx);
+                        g_main_dirty = 1;
+                        g_dirty = 1;
                     }
                     break;
                 case SDL_MOUSEBUTTONUP:

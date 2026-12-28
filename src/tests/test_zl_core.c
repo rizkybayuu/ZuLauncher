@@ -607,7 +607,7 @@ int main(void) {
         assert(strcmp(fcat.items[0].id, "zucompleluxe") == 0);
         assert(fcat.items[0].tier == ZL_TIER_OFFICIAL && !fcat.items[0].coming_soon);
         assert(strcmp(fcat.items[1].id, "zuluxer") == 0);
-        assert(fcat.items[1].tier == ZL_TIER_PARTNERED && fcat.items[1].kind == ZL_FEAT_PATCHER);
+        assert(fcat.items[1].tier == ZL_TIER_OFFICIAL && fcat.items[1].kind == ZL_FEAT_PATCHER);
         assert(fcat.items[1].coming_soon == true);
         assert(strcmp(fcat.items[1].github_repo, "rizkybayuu/ZuLuxer") == 0);
         assert(strcmp(fcat.items[1].gitlab_repo, "rizkybayuu/ZuLuxer") == 0);

@@ -177,7 +177,7 @@ void zl_featured_init_defaults(ZlFeaturedCatalog *cat) {
     snprintf(e1->title, sizeof(e1->title), "ZuLuxer / Zuma Luxor Enhanced");
     snprintf(e1->description, sizeof(e1->description),
              "Zuma Luxor Enhanced - Luxor total conversion & engine patcher (requires Luxor folder or data.mjz).");
-    e1->tier = ZL_TIER_PARTNERED;
+    e1->tier = ZL_TIER_OFFICIAL;
     e1->kind = ZL_FEAT_PATCHER;
     snprintf(e1->slot_name, sizeof(e1->slot_name), "ZuLuxer");
     snprintf(e1->mod_slot_name, sizeof(e1->mod_slot_name), "Zuma Luxor Enhanced");

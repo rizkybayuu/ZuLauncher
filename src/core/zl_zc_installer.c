@@ -1210,10 +1210,14 @@ bool zl_install_zuluxer(
 
     ZlZcInstallOpts eff = *opts;
     eff.is_zuluxer = true;
-    eff.full_game = true;
     eff.is_lite = false;
-    if (eff.target_w <= 0) eff.target_w = 1200;
-    if (eff.target_h <= 0) eff.target_h = 675;
+    if (eff.full_game) {
+        eff.target_w = 1200;
+        eff.target_h = 675;
+    } else {
+        if (eff.target_w <= 0) eff.target_w = 1200;
+        if (eff.target_h <= 0) eff.target_h = 675;
+    }
 
     if (logger) logger("[PATCH] Running ZuLuxer patcher inside isolated staging...", log_ctx);
     bool patched = hooks->run_patcher(pkg_path, "", stage_dir, &eff, logger, log_ctx);

@@ -1430,8 +1430,12 @@ static void on_click_featured_action(Clay_ElementId id, Clay_PointerData pd, voi
         sync_local_pkg_autodetect(st);
         st->modal = ZL_MODAL_ZC_INSTALL;
     } else if (zl_stricmp(e->id, "zuluxer") == 0) {
+        st->open_zc_combo = 0;
         st->zlx_opts.is_zuluxer = true;
         st->zlx_opts.full_game = true;
+        st->zlx_opts.target_w = 1200;
+        st->zlx_opts.target_h = 675;
+        st->zc_res_preset = 1;
         if (!st->zlx_opts.local_pkg_path[0]) {
             char cand[ZL_PATH_MAX];
             if (st->game_root[0]) {
@@ -1731,7 +1735,7 @@ static void on_click_open_github(Clay_ElementId id, Clay_PointerData pd, void *u
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
-        ZlModalKind ret = (st->modal == ZL_MODAL_ZC_INSTALL || st->modal == ZL_MODAL_UPDATES || st->modal == ZL_MODAL_PREFERENCES) ? st->modal : ZL_MODAL_NONE;
+        ZlModalKind ret = (st->modal == ZL_MODAL_ZC_INSTALL || st->modal == ZL_MODAL_ZULUXER_INSTALL || st->modal == ZL_MODAL_UPDATES || st->modal == ZL_MODAL_PREFERENCES) ? st->modal : ZL_MODAL_NONE;
         zl_ui_open_auth_modal(st, ZL_PROV_GITHUB, ret);
     }
 }
@@ -1740,7 +1744,7 @@ static void on_click_open_gitlab(Clay_ElementId id, Clay_PointerData pd, void *u
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
-        ZlModalKind ret = (st->modal == ZL_MODAL_ZC_INSTALL || st->modal == ZL_MODAL_UPDATES || st->modal == ZL_MODAL_PREFERENCES) ? st->modal : ZL_MODAL_NONE;
+        ZlModalKind ret = (st->modal == ZL_MODAL_ZC_INSTALL || st->modal == ZL_MODAL_ZULUXER_INSTALL || st->modal == ZL_MODAL_UPDATES || st->modal == ZL_MODAL_PREFERENCES) ? st->modal : ZL_MODAL_NONE;
         zl_ui_open_auth_modal(st, ZL_PROV_GITLAB, ret);
     }
 }
@@ -2342,10 +2346,11 @@ static void on_click_zc_mode_fullgame(Clay_ElementId id, Clay_PointerData pd, vo
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
-        st->zc_opts.full_game = true;
-        st->zc_opts.target_w = 1200;
-        st->zc_opts.target_h = 675;
-        st->zc_opts.official_spheres = true;
+        ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
+        o->full_game = true;
+        o->target_w = 1200;
+        o->target_h = 675;
+        o->official_spheres = true;
         st->zc_res_preset = 1;
         st->open_zc_combo = 0;
     }
@@ -2354,14 +2359,16 @@ static void on_click_zc_mode_patchonly(Clay_ElementId id, Clay_PointerData pd, v
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME) {
-        st->zc_opts.full_game = false;
+        ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
+        o->full_game = false;
         st->open_zc_combo = 0;
     }
 }
 static void on_click_zc_combo_res(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->zc_opts.full_game) {
+    ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !o->full_game) {
         st->open_zc_combo = (st->open_zc_combo == 1) ? 0 : 1;
     }
 }
@@ -2375,22 +2382,25 @@ static void on_click_zc_combo_sph(Clay_ElementId id, Clay_PointerData pd, void *
 static void on_click_zc_res_640(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->zc_opts.full_game) {
-        st->zc_res_preset = 0; st->zc_opts.target_w = 640; st->zc_opts.target_h = 480; st->open_zc_combo = 0;
+    ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !o->full_game) {
+        st->zc_res_preset = 0; o->target_w = 640; o->target_h = 480; st->open_zc_combo = 0;
     }
 }
 static void on_click_zc_res_1200(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->zc_opts.full_game) {
-        st->zc_res_preset = 1; st->zc_opts.target_w = 1200; st->zc_opts.target_h = 675; st->open_zc_combo = 0;
+    ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !o->full_game) {
+        st->zc_res_preset = 1; o->target_w = 1200; o->target_h = 675; st->open_zc_combo = 0;
     }
 }
 static void on_click_zc_res_1920(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->zc_opts.full_game) {
-        st->zc_res_preset = 2; st->zc_opts.target_w = 1920; st->zc_opts.target_h = 1080; st->open_zc_combo = 0;
+    ZlZcInstallOpts *o = (st->modal == ZL_MODAL_ZULUXER_INSTALL) ? &st->zlx_opts : &st->zc_opts;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !o->full_game) {
+        st->zc_res_preset = 2; o->target_w = 1920; o->target_h = 1080; st->open_zc_combo = 0;
     }
 }
 static void on_click_zc_sph_official(Clay_ElementId id, Clay_PointerData pd, void *ud) {
@@ -3029,11 +3039,11 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                     uint32_t stat_bg = fe->installed ? pill_ok_bg : (is_soon ? pill_tl_bg : (fe->latest_tag[0] ? pill_in_bg : pill_tl_bg));
                     uint32_t stat_fg = fe->installed ? pill_ok_fg : (is_soon ? pill_tl_fg : (fe->latest_tag[0] ? pill_in_fg : pill_tl_fg));
                     const char *btn_lbl = is_soon ? "Coming Soon"
-                        : (fe->kind == ZL_FEAT_ZUCOMPLELUXE ? "Configure..."
+                        : ((fe->kind == ZL_FEAT_ZUCOMPLELUXE || fe->kind == ZL_FEAT_PATCHER) ? "Configure..."
                         : (fe->kind == ZL_FEAT_WEB ? "Open Web..."
                         : (fe->installed ? "Reinstall" : "Install")));
                     ZlBtnVariant btn_style = is_soon ? ZL_BTN_NEUTRAL
-                        : (fe->kind == ZL_FEAT_ZUCOMPLELUXE ? ZL_BTN_PRIMARY_BLUE
+                        : ((fe->kind == ZL_FEAT_ZUCOMPLELUXE || fe->kind == ZL_FEAT_PATCHER) ? ZL_BTN_PRIMARY_BLUE
                         : (fe->kind == ZL_FEAT_WEB ? ZL_BTN_NEUTRAL
                         : (fe->installed ? ZL_BTN_NEUTRAL : ZL_BTN_PRIMARY_BLUE)));
                     bool btn_en = !is_soon && !st->busy;
@@ -3222,16 +3232,28 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
     } else if (st->modal == ZL_MODAL_ZULUXER_INSTALL) {
         static char s_zlx_src_note[320];
         static char s_zlx_mjz_note[320];
+        static char s_zlx_res_disp[128];
+        bool is_full_game = st->zlx_opts.full_game;
         bool use_local = st->zlx_opts.from_local_file;
         char mjz_p[ZL_PATH_MAX], mjz_err[192];
         bool mjz_ok = zl_validate_luxor_source(st->zlx_opts.luxor_path, mjz_p, sizeof(mjz_p), mjz_err, sizeof(mjz_err));
         bool can_go = mjz_ok && (!use_local || st->zlx_opts.local_pkg_path[0] != '\0');
 
+        if (is_full_game) {
+            snprintf(s_zlx_res_disp, sizeof(s_zlx_res_disp), "1200x675 - Zuma Luxor Enhanced (16:9 HD) [Locked]");
+        } else if (st->zc_res_preset == 0 || st->zlx_opts.target_w == 640) {
+            snprintf(s_zlx_res_disp, sizeof(s_zlx_res_disp), "1. Vanilla Default (640x480)");
+        } else if (st->zc_res_preset == 1 || st->zlx_opts.target_w == 1200) {
+            snprintf(s_zlx_res_disp, sizeof(s_zlx_res_disp), "2. Zuma Luxor Enhanced Standard (1200x675)");
+        } else {
+            snprintf(s_zlx_res_disp, sizeof(s_zlx_res_disp), "3. Full HD Widescreen (1920x1080)");
+        }
+
         if (use_local) {
             if (st->zlx_opts.local_pkg_path[0]) {
                 snprintf(s_zlx_src_note, sizeof(s_zlx_src_note), "Local: %s", zl_path_basename(st->zlx_opts.local_pkg_path));
             } else {
-                snprintf(s_zlx_src_note, sizeof(s_zlx_src_note), "Click 'Local File...' to choose ZuLuxer.AppImage / .zip / .exe");
+                snprintf(s_zlx_src_note, sizeof(s_zlx_src_note), "Click 'Local File...' to choose .apk / .zip / .exe / .AppImage");
             }
         } else {
             snprintf(s_zlx_src_note, sizeof(s_zlx_src_note), "Online: latest public ZuLuxer release (GitHub / GitLab).");
@@ -3245,7 +3267,7 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
             CLAY_TEXT(CLAY_STRING("Install ZuLuxer / Zuma Luxor Enhanced"), CLAY_TEXT_CONFIG({
                 .fontId = 4, .fontSize = 15, .textColor = c_col(pal->text_primary)
             }));
-            CLAY_TEXT(CLAY_STRING("Synthesizes Luxor assets from your legal data.mjz inside isolated staging."),
+            CLAY_TEXT(CLAY_STRING("Patches isolated Vanilla staging cleanly into extras/patch/ & extras/mods/."),
                       CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
         }
 
@@ -3254,13 +3276,13 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                 .layoutDirection = CLAY_TOP_TO_BOTTOM,
                 .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
                 .padding = { 12, 12, 10, 10 },
-                .childGap = 8
+                .childGap = 7
             },
             .backgroundColor = c_col(pal->card_bg),
             .cornerRadius = CLAY_CORNER_RADIUS(6),
             .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
         }) {
-            CLAY_TEXT(CLAY_STRING("ZULUXER & LUXOR DATA.MJZ CONFIGURATION"), CLAY_TEXT_CONFIG({
+            CLAY_TEXT(CLAY_STRING("INSTALL CONFIGURATION"), CLAY_TEXT_CONFIG({
                 .fontId = 1, .fontSize = 11, .textColor = c_col(pal->text_accent_blue)
             }));
             CLAY(CLAY_ID("ZLXEdSep"), {
@@ -3268,11 +3290,32 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                 .backgroundColor = c_col(pal->card_border)
             }) {}
 
+            CLAY(CLAY_ID("ZLXRowMode"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+            }) {
+                CLAY(CLAY_ID("ZLXLblMode"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+                    CLAY_TEXT(CLAY_STRING("Mode:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                }
+                build_zc_btn("BtnZlxModeFG", 0, "Full-Game", is_full_game ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
+                             true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_mode_fullgame, st);
+                build_zc_btn("BtnZlxModePO", 0, "Patch-Only", !is_full_game ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
+                             true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_mode_patchonly, st);
+            }
+
+            CLAY(CLAY_ID("ZLXRowRes"), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+            }) {
+                CLAY(CLAY_ID("ZLXLblRes"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+                    CLAY_TEXT(CLAY_STRING("Resolution:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                }
+                render_combobox("ZLXComboRes", s_zlx_res_disp, is_full_game, st->open_zc_combo == 1, pal, dark, on_click_zc_combo_res, st);
+            }
+
             CLAY(CLAY_ID("ZLXRowSrc"), {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
             }) {
-                CLAY(CLAY_ID("ZLXLblSrc"), { .layout = { .sizing = { CLAY_SIZING_FIXED(104), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
-                    CLAY_TEXT(CLAY_STRING("Package:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                CLAY(CLAY_ID("ZLXLblSrc"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+                    CLAY_TEXT(CLAY_STRING("Source:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
                 }
                 build_zc_btn("BtnZlxSrcNet", 0, "Online Latest", !use_local ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
                              true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zlx_src_online, st);
@@ -3287,8 +3330,9 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                     .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
                 },
                 .backgroundColor = c_col(dir_box_bg),
-                .cornerRadius = CLAY_CORNER_RADIUS(4),
-                .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) }
+                .cornerRadius = CLAY_CORNER_RADIUS(3),
+                .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->card_border) },
+                .clip = { .horizontal = true }
             }) {
                 CLAY_TEXT(c_str(s_zlx_src_note), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
             }
@@ -3296,8 +3340,8 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
             CLAY(CLAY_ID("ZLXRowMjz"), {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
             }) {
-                CLAY(CLAY_ID("ZLXLblMjz"), { .layout = { .sizing = { CLAY_SIZING_FIXED(104), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
-                    CLAY_TEXT(CLAY_STRING("Luxor Source:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                CLAY(CLAY_ID("ZLXLblMjz"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
+                    CLAY_TEXT(CLAY_STRING("Luxor Data:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
                 }
                 build_zc_btn("BtnZlxPickDir", 0, "Luxor Folder...", ZL_BTN_NEUTRAL,
                              true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zlx_pick_luxor_dir, st);
@@ -3312,8 +3356,9 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                     .childAlignment = { .y = CLAY_ALIGN_Y_CENTER }
                 },
                 .backgroundColor = c_col(dir_box_bg),
-                .cornerRadius = CLAY_CORNER_RADIUS(4),
-                .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(mjz_ok ? 0x22C55EFFu : 0xD97706FFu) }
+                .cornerRadius = CLAY_CORNER_RADIUS(3),
+                .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(mjz_ok ? 0x22C55EFFu : 0xD97706FFu) },
+                .clip = { .horizontal = true }
             }) {
                 CLAY_TEXT(c_str(s_zlx_mjz_note), CLAY_TEXT_CONFIG({
                     .fontId = 0, .fontSize = 11,
@@ -3326,9 +3371,11 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
         CLAY(CLAY_ID("ZLXFooter"), {
             .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8, .childAlignment = { .x = CLAY_ALIGN_X_RIGHT, .y = CLAY_ALIGN_Y_CENTER } }
         }) {
-            build_zc_btn("BtnZlxCancel", 0, "Cancel", ZL_BTN_NEUTRAL, true, 90.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
-            build_zc_btn("BtnZlxInstall", 0, "Install ZuLuxer", can_go ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
-                         can_go, 148.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_zlx_install_go, st);
+            CLAY(CLAY_ID("ZLXFootSp"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
+            build_zc_btn("BtnZlxCancel", 0, "Cancel", ZL_BTN_NEUTRAL, true, 88.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
+            build_zc_btn("BtnZlxInstall", 0, use_local ? "Install from File" : "Download & Install",
+                         can_go ? ZL_BTN_PRIMARY_GREEN : ZL_BTN_NEUTRAL,
+                         can_go, 156.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_zlx_install_go, st);
         }
     } else if (st->modal == ZL_MODAL_ZC_INSTALL) {
         static char s_src_note[320];

@@ -1402,23 +1402,7 @@ bool zc_ach_synthesize_all_assets(const ZcAchIoCallbacks *io, ZcAchLogFn logger)
                 }
             }
 
-            if (zc_ach_build_interior_mask(ach_u8, W, H, mask_u8, ov_rgba)) {
-                for (size_t i = 0; i < np; ++i) {
-                    mask_rgba[i * 4u + 0] = mask_u8[i];
-                    mask_rgba[i * 4u + 1] = mask_u8[i];
-                    mask_rgba[i * 4u + 2] = mask_u8[i];
-                    mask_rgba[i * 4u + 3] = 255u;
-                }
-                if (io->save_png(io->ctx, "ach_content_mask.png", W, H, mask_rgba)) written++;
-                if (io->save_png(io->ctx, "ach_border_overlay.png", W, H, ov_rgba)) written++;
-            }
-
-            for (int sub = 0; sub < 2; ++sub) {
-                const RecipeSection *s = find_sec(secs, n_secs, TGT_REW_BG, 0, (uint16_t)sub);
-                if (s) apply_rgb_pass(ach_f, W, H, rgb_don, ZC_ACH_TOTAL_RGB_DONORS, s->ps, s->mode_or_blend, s->flags, s->op_count, s->payload, s->payload_len, &cons);
-            }
-            for (size_t i = 0; i < np * 3u; ++i) rew_u8[i] = clamp_u8(ach_f[i]);
-            if (io->save_jpg(io->ctx, "ach_rewards_bg.jpg", W, H, rew_u8, 95)) written++;
+            /* Consolidated: only ach_screen_bg.jpg is emitted (masking & rewards reuse it directly). */
         }
         free(ach_f); free(ach_u8); free(rew_u8); free(mask_u8); free(mask_rgba); free(ov_rgba);
     }
@@ -1987,7 +1971,6 @@ static uint8_t *build_frog_eyeblink_rgba(int skin_idx, const AchRgbDonor *eb, co
         for (int y = 0; y < 20; ++y) {
             for (int x = 0; x < 58; ++x) {
                 float av = a[y * 58 + x];
-                if (av <= 0.002f) continue;
                 size_t ei = ((size_t)(fi * 20 + y) * 58u + (size_t)x) * 3u;
                 float elum = (0.299f * eb->rgb[ei + 0] + 0.587f * eb->rgb[ei + 1] + 0.114f * eb->rgb[ei + 2]) / 255.0f;
                 float r, g, b;
@@ -2009,7 +1992,7 @@ static uint8_t *build_frog_eyeblink_rgba(int skin_idx, const AchRgbDonor *eb, co
                 out[oi + 0] = clamp_u8(r * 255.0f);
                 out[oi + 1] = clamp_u8(g * 255.0f);
                 out[oi + 2] = clamp_u8(b * 255.0f);
-                out[oi + 3] = clamp_u8(av * 255.0f);
+                out[oi + 3] = (av <= 0.002f) ? 0u : clamp_u8(av * 255.0f);
             }
         }
     }

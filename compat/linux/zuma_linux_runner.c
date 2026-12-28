@@ -774,8 +774,11 @@ static void emu_fault_sigaction(int sig, siginfo_t *si, void *ucontext) {
         g_emu_fault_si_code = fcode;
         siglongjmp(g_emu_fault_jmp, 1);
     }
-    if (zc_win32_native_try_worker_fault(sig, faddr, fcode)) {
-        return;
+    {
+        extern int zc_win32_native_try_worker_fault(int sig, uintptr_t addr, int si_code);
+        if (zc_win32_native_try_worker_fault(sig, faddr, fcode)) {
+            return;
+        }
     }
     struct sigaction dfl;
     memset(&dfl, 0, sizeof(dfl));

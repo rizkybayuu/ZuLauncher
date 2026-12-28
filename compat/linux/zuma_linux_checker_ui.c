@@ -1099,7 +1099,8 @@ static void declare_classic_group_title(int idx, const char *title, const ZdcPal
             .attachPoints = { .element = CLAY_ATTACH_POINT_LEFT_TOP, .parent = CLAY_ATTACH_POINT_LEFT_TOP },
             .offset = { 10.0f, -8.0f },
             .zIndex = 2,
-            .pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH
+            .pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH,
+            .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT
         }
     }) {
         CLAY_TEXT(cs(title), {
@@ -1118,7 +1119,7 @@ static Clay_RenderCommandArray build_checker_layout(
     static char s_patch_buf[96];
     static char s_res_str[48];
     const char *pv = getenv("ZL_PATCH_VER");
-    if (!pv || !pv[0]) pv = "v0.8.2";
+    if (!pv || !pv[0]) pv = "v0.9";
     if (g_is_zuluxer) snprintf(s_patch_buf, sizeof(s_patch_buf), "ZuLuxer %.32s", pv);
     else if (is_lite) snprintf(s_patch_buf, sizeof(s_patch_buf), "ZuCompleluxe %.32s Lite", pv);
     else              snprintf(s_patch_buf, sizeof(s_patch_buf), "ZuCompleluxe %.32s", pv);
@@ -1500,7 +1501,7 @@ int zc_linux_show_dll_checker(const char *exe_path, const char *game_dir, int is
 
     char title_buf[128];
     const char *pv_t = getenv("ZL_PATCH_VER");
-    if (!pv_t || !pv_t[0]) pv_t = "v0.8.2";
+    if (!pv_t || !pv_t[0]) pv_t = "v0.9";
     snprintf(title_buf, sizeof(title_buf),
              g_is_zuluxer ? "ZuLuxer %.32s - Module & Dependency Checker"
              : (is_lite   ? "ZuCompleluxe %.32s Lite - Module & Dependency Checker"

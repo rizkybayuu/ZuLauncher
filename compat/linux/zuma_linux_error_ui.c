@@ -18,7 +18,7 @@
 #define ZER_LINE_CAP    512
 
 #ifndef ZUCOMPLELUXE_VERSION
-#define ZUCOMPLELUXE_VERSION "v0.8.2"
+#define ZUCOMPLELUXE_VERSION "v0.9"
 #endif
 
 static const char *zer_patch_version(void) {

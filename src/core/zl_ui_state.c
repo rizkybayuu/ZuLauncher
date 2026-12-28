@@ -2941,11 +2941,11 @@ bool zl_ui_get_modal_spec(const ZlUiState *st, int *out_kind, char *out_title, s
             break;
         case ZL_MODAL_ZC_INSTALL:
             ttl = "Install ZuCompleluxe / Zuma Compleluxe";
-            w = 560; h = 308;
+            w = 560; h = 248;
             break;
         case ZL_MODAL_ZULUXER_INSTALL:
             ttl = "Install ZuLuxer / Zuma Luxor Enhanced";
-            w = 560; h = 308;
+            w = 560; h = 278;
             break;
         case ZL_MODAL_GITHUB:
             ttl = "Connect to GitHub";
@@ -3320,7 +3320,6 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
         char mjz_p[ZL_PATH_MAX], mjz_err[192];
         bool mjz_ok = zl_validate_luxor_source(st->zlx_opts.luxor_path, mjz_p, sizeof(mjz_p), mjz_err, sizeof(mjz_err));
         bool can_go = mjz_ok && (!use_local || st->zlx_opts.local_pkg_path[0] != '\0');
-        const char *zlx_res_disp = "1200x675 - Zuma Luxor Enhanced (16:9 HD) [Locked]";
 
         if (use_local) {
             if (st->zlx_opts.local_pkg_path[0]) {
@@ -3362,15 +3361,6 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } },
                 .backgroundColor = c_col(pal->card_border)
             }) {}
-
-            CLAY(CLAY_ID("ZLXRowRes"), {
-                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
-            }) {
-                CLAY(CLAY_ID("ZLXLblRes"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
-                    CLAY_TEXT(CLAY_STRING("Resolution:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
-                }
-                render_combobox("ZLXComboRes", zlx_res_disp, true, false, pal, dark, NULL, st);
-            }
 
             CLAY(CLAY_ID("ZLXRowSrc"), {
                 .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
@@ -3442,8 +3432,6 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
         static char s_src_note[320];
         bool is_lite = st->zc_opts.is_lite;
         bool use_local = st->zc_opts.from_local_file;
-        const char *res_disp = "1200x675 - Zuma Compleluxe (16:9 HD) [Locked]";
-        const char *sph_disp = "Zuma Compleluxe Standard Assets [Locked]";
 
         if (use_local) {
             if (st->zc_opts.local_pkg_path[0]) {
@@ -3497,24 +3485,6 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                              true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_ed_lite, st);
                 build_zc_btn("BtnZcEdFull", 0, "ZuCompleluxe (Full)", !is_lite ? ZL_BTN_PRIMARY_BLUE : ZL_BTN_NEUTRAL,
                              true, 0.0f, 24.0f, true, 11, pal, dark, on_click_zc_ed_full, st);
-            }
-
-            CLAY(CLAY_ID("ZCRowRes"), {
-                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
-            }) {
-                CLAY(CLAY_ID("ZCLblRes"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
-                    CLAY_TEXT(CLAY_STRING("Resolution:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
-                }
-                render_combobox("ZCComboRes", res_disp, true, false, pal, dark, NULL, st);
-            }
-
-            CLAY(CLAY_ID("ZCRowSph"), {
-                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
-            }) {
-                CLAY(CLAY_ID("ZCLblSph"), { .layout = { .sizing = { CLAY_SIZING_FIXED(92), CLAY_SIZING_FIXED(20) }, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } } }) {
-                    CLAY_TEXT(CLAY_STRING("Ball Spheres:"), CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 12, .textColor = c_col(pal->text_secondary), .wrapMode = CLAY_TEXT_WRAP_NONE }));
-                }
-                render_combobox("ZCComboSph", sph_disp, true, false, pal, dark, NULL, st);
             }
 
             CLAY(CLAY_ID("ZCRowSrc"), {

@@ -66,7 +66,9 @@ target_compile_definitions(ZuLauncher PRIVATE
 )
 
 target_compile_options(ZuLauncher PRIVATE
-    -m32 -O2
+    -m32 -O2 -g0
+    -ffunction-sections -fdata-sections
+    -fno-asynchronous-unwind-tables -fno-unwind-tables
     -march=i686 -mno-sse -mno-sse2 -mstackrealign
     -Wall -Wextra
     -Wno-unused-parameter
@@ -76,7 +78,7 @@ target_compile_options(ZuLauncher PRIVATE
 target_link_options(ZuLauncher PRIVATE
     -m32 -static -static-libgcc -mwindows -s
     -Wl,--major-os-version=5,--minor-os-version=1,--major-subsystem-version=5,--minor-subsystem-version=1
-    -Wl,--build-id,--nxcompat,--dynamicbase,--tsaware
+    -Wl,--build-id,--nxcompat,--dynamicbase,--gc-sections,--tsaware
 )
 
 target_link_libraries(ZuLauncher PRIVATE

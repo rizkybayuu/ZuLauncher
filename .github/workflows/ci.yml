@@ -106,8 +106,8 @@ jobs:
 
   build-macos:
     name: macOS - Cocoa/OpenGL App Bundle (arm64)
-    runs-on: macos-15
-    timeout-minutes: 15
+    runs-on: macos-26
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -176,8 +176,8 @@ jobs:
 
   build-ios:
     name: iOS - UIKit/GLES2 IPA & Simulator (arm64)
-    runs-on: macos-15
-    timeout-minutes: 25
+    runs-on: macos-26
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

@@ -2229,11 +2229,9 @@ static void on_click_upd_zp_releases(Clay_ElementId id, Clay_PointerData pd, voi
 #endif
 static void on_click_upd_zuluxer_open(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id; ZlUiState *st = (ZlUiState *)ud;
-    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME &&
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy &&
         !st->updates.zuluxer_coming_soon && st->updates.zuluxer.has_release) {
-        snprintf(st->pending_url, sizeof(st->pending_url), "%s",
-                 st->updates.zuluxer.html_url[0] ? st->updates.zuluxer.html_url : ZL_GH_ZULUXER_WEB);
-        st->pending_action = ZL_ACTION_OPEN_URL;
+        st->modal = ZL_MODAL_ZULUXER_INSTALL;
     }
 }
 
@@ -3792,20 +3790,20 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                 zx_pill_bg = pill_amber_bg; zx_pill_fg = pill_amber_fg;
                 snprintf(s_zx_sub, sizeof(s_zx_sub), "Zuma Luxor Enhanced | Partnered mod/patch (upcoming).");
             } else if (st->updates.installed_zuluxer_valid) {
-                const char *xtag = st->updates.installed_zuluxer_tag[0] ? st->updates.installed_zuluxer_tag : "installed";
+                const char *xtag = st->updates.installed_zuluxer_tag[0] ? st->updates.installed_zuluxer_tag : "unknown";
                 if (rx->update_available) {
                     snprintf(s_zx_pill, sizeof(s_zx_pill), "Update");
                     zx_pill_bg = pill_green_bg; zx_pill_fg = pill_green_fg;
-                    snprintf(s_zx_sub, sizeof(s_zx_sub), "Zuma Luxor Enhanced | %.24s -> %.24s.", xtag, rx->tag);
+                    snprintf(s_zx_sub, sizeof(s_zx_sub), "Installed %.24s -> %.24s available.", xtag, rx->tag);
                 } else {
                     snprintf(s_zx_pill, sizeof(s_zx_pill), "Up to date");
                     zx_pill_bg = pill_green_bg; zx_pill_fg = pill_green_fg;
-                    snprintf(s_zx_sub, sizeof(s_zx_sub), "Zuma Luxor Enhanced | %.24s.", xtag);
+                    snprintf(s_zx_sub, sizeof(s_zx_sub), "Installed %.24s | synchronized with %.24s.", xtag, rx->tag);
                 }
             } else {
                 snprintf(s_zx_pill, sizeof(s_zx_pill), "Available");
-                zx_pill_bg = pill_green_bg; zx_pill_fg = pill_green_fg;
-                snprintf(s_zx_sub, sizeof(s_zx_sub), "Zuma Luxor Enhanced | Latest %.24s.", rx->tag);
+                zx_pill_bg = pill_dim_bg; zx_pill_fg = pill_dim_fg;
+                snprintf(s_zx_sub, sizeof(s_zx_sub), "Latest %.24s | Zuma Luxor Enhanced (not installed).", rx->tag);
             }
         }
 
@@ -4027,11 +4025,17 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                         .fontId = 0, .fontSize = 11, .textColor = c_col(pal->text_secondary)
                     }));
                 }
-                if (zx_can_open) {
-                    build_zc_btn("BtnUpdZXView", 0, "Releases", ZL_BTN_NEUTRAL, true,
+                if (st->updates.zuluxer_coming_soon || !rx->has_release) {
+                    build_zc_btn("BtnUpdZXSoon", 0, st->updates.checking ? "Checking" : "Soon", ZL_BTN_NEUTRAL, false,
+                                 88.0f, 24.0f, false, 11, pal, dark, NULL, st);
+                } else if (st->updates.installed_zuluxer_valid && rx->update_available) {
+                    build_zc_btn("BtnUpdZXUpd", 0, "Update", ZL_BTN_PRIMARY_BLUE, !st->busy,
+                                 88.0f, 24.0f, false, 11, pal, dark, on_click_upd_zuluxer_open, st);
+                } else if (!st->updates.installed_zuluxer_valid) {
+                    build_zc_btn("BtnUpdZXInst", 0, "Install", ZL_BTN_NEUTRAL, !st->busy,
                                  88.0f, 24.0f, false, 11, pal, dark, on_click_upd_zuluxer_open, st);
                 } else {
-                    build_zc_btn("BtnUpdZXSoon", 0, st->updates.checking ? "Checking" : "Soon", ZL_BTN_NEUTRAL, false,
+                    build_zc_btn("BtnUpdZXIdle", 0, st->updates.checking ? "Checking" : "Up to date", ZL_BTN_NEUTRAL, false,
                                  88.0f, 24.0f, false, 11, pal, dark, NULL, st);
                 }
             }

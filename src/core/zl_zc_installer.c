@@ -112,7 +112,7 @@ bool zl_pick_release_asset_url(
             if (ci_ends_with(fname, ".asc") || ci_contains(fname, "SHA256SUMS") || ci_contains(fname, "KEYS")) {
                 continue;
             }
-            if (!ci_ends_with(fname, ".zip") && !ci_ends_with(fname, ".tar.gz")) {
+            if (!ci_ends_with(fname, ".zip") && !ci_ends_with(fname, ".tar.gz") && !ci_ends_with(fname, ".ipa")) {
                 continue;
             }
             int score = 0;
@@ -121,14 +121,32 @@ bool zl_pick_release_asset_url(
             if (!want_lite && is_lite_name) continue;
 
             if (prefer_windows_zip && ci_contains(fname, "windows") && ci_ends_with(fname, ".zip")) {
-                score += 100;
-            } else if (!prefer_windows_zip && ci_contains(fname, "android") && ci_ends_with(fname, ".zip")) {
-                score += 110;
+                score += 130;
+#ifdef _WIN32
+            } else if (ci_contains(fname, "windows") && ci_ends_with(fname, ".zip")) {
+                score += 130;
+#elif defined(__ANDROID__)
+            } else if (ci_contains(fname, "android") && ci_ends_with(fname, ".zip")) {
+                score += 130;
+#elif defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
+            } else if (ci_ends_with(fname, ".ipa") || (ci_contains(fname, "ios") && ci_ends_with(fname, ".zip"))) {
+                score += 130;
+#elif defined(__APPLE__)
+            } else if (ci_contains(fname, "macos") && (ci_ends_with(fname, ".tar.gz") || ci_ends_with(fname, ".zip"))) {
+                score += 130;
+#else
+            } else if (ci_contains(fname, "linux") && ci_ends_with(fname, ".tar.gz")) {
+                score += 130;
+#endif
             } else if (ci_contains(fname, "android") && ci_ends_with(fname, ".zip")) {
                 score += 90;
             } else if (ci_contains(fname, "windows") && ci_ends_with(fname, ".zip")) {
                 score += 80;
             } else if (ci_contains(fname, "linux") && ci_ends_with(fname, ".tar.gz")) {
+                score += 70;
+            } else if (ci_contains(fname, "macos") && ci_ends_with(fname, ".tar.gz")) {
+                score += 65;
+            } else if (ci_ends_with(fname, ".ipa")) {
                 score += 60;
             }
             if (ki == 2) score -= 5;
@@ -1251,6 +1269,7 @@ bool zl_install_zuluxer(
     zl_rm_tree(tmp_root);
     zl_mkdir_p(stage_dir);
 
+    char installed_tag[64] = {0};
     if (opts->from_local_file && opts->local_pkg_path[0]) {
         if (!zl_file_exists(opts->local_pkg_path)) {
             if (logger) logger("[ERROR] Selected local ZuLuxer package does not exist.", log_ctx);
@@ -1287,6 +1306,8 @@ bool zl_install_zuluxer(
                     }
                     if (!hooks->http->download_file(dl_url, NULL, "application/octet-stream", pkg_path, &dcode, hooks->http->ctx) || dcode != 200) {
                         pkg_path[0] = '\0';
+                    } else if (tag[0]) {
+                        snprintf(installed_tag, sizeof(installed_tag), "%s", tag);
                     }
                 }
             }
@@ -1360,6 +1381,19 @@ bool zl_install_zuluxer(
     }
 
     bool split_ok = zl_split_staged_zucompleluxe(game_root, stage_dir, true, "ZuLuxer", "Zuma Luxor Enhanced", logger, log_ctx);
+    if (split_ok) {
+        char pbase[ZL_PATH_MAX], pdir[ZL_PATH_MAX], mp[ZL_PATH_MAX];
+        zl_path_join(pbase, sizeof(pbase), game_root, ZL_PATCH_REL);
+        zl_path_join(pdir, sizeof(pdir), pbase, "ZuLuxer");
+        zl_path_join(mp, sizeof(mp), pdir, ".zl_zc_meta.ini");
+        FILE *mfp = fopen(mp, "wb");
+        if (mfp) {
+            fprintf(mfp, "tag=%s\nfull_game=%d\nwidth=%d\nheight=%d\n",
+                    installed_tag[0] ? installed_tag : "v0.1.0.1",
+                    eff.full_game ? 1 : 0, eff.target_w, eff.target_h);
+            fclose(mfp);
+        }
+    }
     zl_rm_tree(tmp_root);
     return split_ok;
 }

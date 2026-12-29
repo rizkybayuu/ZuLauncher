@@ -120,10 +120,26 @@ static int score_asset_name(
             if (has_lite != want_lite) return -1;
         }
         if (for_zc_assets_unpack) {
-            if (ci_ends_u(name, ".apk")) return 120;
-            if (ci_contains_u(name, "android") && ci_ends_u(name, ".zip")) return 110;
-            if (ci_contains_u(name, "windows") && ci_ends_u(name, ".zip")) return 95;
-            if (ci_ends_u(name, ".exe")) return 90;
+            if (os_kind == ZL_TARGET_OS_WINDOWS) {
+                if (ci_contains_u(name, "windows") && ci_ends_u(name, ".zip")) return 130;
+                if (ci_ends_u(name, ".exe")) return 125;
+            } else if (os_kind == ZL_TARGET_OS_ANDROID) {
+                if (ci_ends_u(name, ".apk")) return 130;
+                if (ci_contains_u(name, "android") && ci_ends_u(name, ".zip")) return 125;
+            } else if (os_kind == ZL_TARGET_OS_IOS) {
+                if (ci_ends_u(name, ".ipa")) return 130;
+                if (ci_contains_u(name, "ios") && ci_ends_u(name, ".zip")) return 125;
+            } else if (os_kind == ZL_TARGET_OS_MACOS) {
+                if (ci_contains_u(name, "macos") && (ci_ends_u(name, ".tar.gz") || ci_ends_u(name, ".zip"))) return 130;
+            } else {
+                if (ci_contains_u(name, "linux") && ci_ends_u(name, ".tar.gz")) return 130;
+                if (ci_ends_u(name, ".appimage")) return 125;
+                if (ci_contains_u(name, "linux") && ci_ends_u(name, ".zip")) return 120;
+            }
+            if (ci_ends_u(name, ".apk")) return 95;
+            if (ci_contains_u(name, "android") && ci_ends_u(name, ".zip")) return 90;
+            if (ci_contains_u(name, "windows") && ci_ends_u(name, ".zip")) return 85;
+            if (ci_ends_u(name, ".exe")) return 80;
             if (ci_contains_u(name, "linux") && (ci_ends_u(name, ".tar.gz") || ci_ends_u(name, ".appimage"))) return 75;
             if (ci_contains_u(name, "macos") && (ci_ends_u(name, ".tar.gz") || ci_ends_u(name, ".zip"))) return 75;
             if (ci_ends_u(name, ".ipa")) return 70;

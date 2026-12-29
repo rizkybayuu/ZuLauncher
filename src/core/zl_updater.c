@@ -942,7 +942,7 @@ bool zl_apply_zucompleluxe_update(
 ) {
     if (!game_root || !chk || !chk->compleluxe.has_release || !hooks || !hooks->run_patcher) return false;
     char tmp_dir[ZL_PATH_MAX], pkg_path[ZL_PATH_MAX];
-    zl_path_join(tmp_dir, sizeof(tmp_dir), game_root, ZL_INSTALL_TMP);
+    zl_path_join(tmp_dir, sizeof(tmp_dir), game_root, "extras/.updater_tmp");
     zl_rm_tree(tmp_dir);
     if (!zl_mkdir_p(tmp_dir)) return false;
 

@@ -791,6 +791,13 @@ bool zl_install_zucompleluxe(
 
     char tmp_root[ZL_PATH_MAX], stage_dir[ZL_PATH_MAX];
     zl_path_join(tmp_root, sizeof(tmp_root), game_root, ZL_INSTALL_TMP);
+    if (eff.from_local_file && eff.local_pkg_path[0]) {
+        size_t tlen = strlen(tmp_root);
+        if (strncmp(eff.local_pkg_path, tmp_root, tlen) == 0 &&
+            (eff.local_pkg_path[tlen] == '/' || eff.local_pkg_path[tlen] == '\\')) {
+            zl_path_join(tmp_root, sizeof(tmp_root), game_root, "extras/.installer_tmp_zc");
+        }
+    }
     zl_path_join(stage_dir, sizeof(stage_dir), tmp_root, "stage");
     zl_rm_tree(tmp_root);
     if (!zl_mkdir_p(stage_dir)) return false;

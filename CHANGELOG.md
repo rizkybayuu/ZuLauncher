@@ -1,10 +1,16 @@
 # Changelog
 
-## [0.2] - 2026-12-28
+## [0.2] - 2026-12-29
 
 ### Added
+- **Lossless IT215 `.mo3` Music Compressor (`src/core/zl_mo3_compress.{h,c}`, `src/core/zl_mod_installer.c`, `src/core/zl_ui_state.{h,c}`, `compat/linux/zl_linux_gui.c`, `src/win32/zl_win_main.c`)**:
+  - Automatically compresses uncompressed Impulse Tracker (`IMPM`) `music/zuma.mo3` files > 2 MB on offline mod installation, and adds a right-click **`Compress Music (.mo3)`** action on installed Mod rows across all 5 platforms. Preserves trailing OpenMPT `STPM`/`XTPM` chunks (including `.APS` pre-amp and `AUTH`) and original `cmwt` for bit-exact PCM parity (`max_diff=0.000000000` verified against `libopenmpt`).
+- **Right-Click Context Menu & Dynamic Launch/Quit Button (`src/core/zl_ui_state.{h,c}`, `src/core/zl_fs.{h,c}`, `src/core/zl_extras.{h,c}`, `compat/linux/zl_linux_gui.c`, `src/win32/zl_win_main.c`)**:
+  - Replaced inline `Remove` buttons on Mod/Patch/`ZuPather` rows with a floating right-click context menu (`Rename`, `Compress Music (.mo3)` for Mods, `Remove`), backed by `zl_rename_path` / `zl_extras_rename_item` and a dedicated rename modal.
+  - Added consistent Diagnostic Console logging for every mod and patch selection/deselection, changed `ZuPather` row click to no longer auto-launch (button-only `Launch`), added context-sensitive action button labels (`Installing...`, `Downloading...`, `Updating...`, `Separating...`, `Launching...`), and turned `Launch Zuma` into a red **`Quit Zuma`** button while the game is running (`SIGTERM` on Linux, `TerminateProcess` on Windows).
 - **ZuLuxer Featured Installer & Direct `data.mjz` Selection (`src/core/zl_featured.c`, `src/core/zl_zc_installer.{h,c}`, `src/core/zl_ui_state.{h,c}`, `compat/linux/zl_linux_gui.c`)**:
-  - Unlocked Featured `ZuLuxer` (`coming_soon = false`) with `ZL_MODAL_ZULUXER_INSTALL` offering **Online Latest** / **Local File...** and **Luxor Folder...** / **data.mjz File...** pickers, live `MJZ0` header validation (`zl_validate_luxor_source`), and isolated staging CLI execution (`patch <stage_dir> --luxor-dir <path>`).
+  - Unlocked Featured `ZuLuxer` (`coming_soon = false`) with `ZL_MODAL_ZULUXER_INSTALL` offering **Online Latest** (with GitLab fallback and host-OS archive extraction) / **Local File...** and **Luxor Folder...** / **data.mjz File...** pickers, live `MJZ0` header validation (`zl_validate_luxor_source`), and isolated staging CLI execution (`--full-game`).
+  - Simplified both `ZuCompleluxe` and `ZuLuxer` install modals to automatic single-mode Full-Game installation by removing redundant `Mode`, `Resolution`, and `Ball Spheres` controls.
 - **Per-Mod `cached_images/` VFS Isolation (`compat/common/zc_vfs.c`, `src/core/zl_migrator.c`)**:
   - Isolates synthesized `cached_images/` per active mod in `resolve_multi_layer` / `resolve_write_path` and ignores `cached_images/` during root migration/separation.
 - **ZuPather Linked-Folder Sync Environment (`compat/linux/zl_linux_gui.c`, `src/win32/zl_win_main.c`)**:

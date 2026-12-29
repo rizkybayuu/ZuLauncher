@@ -776,7 +776,6 @@ static DWORD WINAPI worker_proc(LPVOID param) {
                 win_log_forward("[INFO] music/zuma.mo3 could not be reduced further.", NULL);
             }
         }
-    }
     } else if (kind == WORK_INSTALL_FEATURED) {
         ZlZcPlatformHooks hooks = {
             .http_get = zl_win_http_get,

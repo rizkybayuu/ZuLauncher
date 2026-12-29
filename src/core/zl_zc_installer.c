@@ -1389,7 +1389,7 @@ bool zl_install_zuluxer(
         FILE *mfp = fopen(mp, "wb");
         if (mfp) {
             fprintf(mfp, "tag=%s\nfull_game=%d\nwidth=%d\nheight=%d\n",
-                    installed_tag[0] ? installed_tag : "v0.1.0.1",
+                    installed_tag[0] ? installed_tag : "v0.1.1",
                     eff.full_game ? 1 : 0, eff.target_w, eff.target_h);
             fclose(mfp);
         }

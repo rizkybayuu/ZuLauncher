@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.2.1] - 2026-12-29
+
+### Fixed
+- **Updater Self-Deletion Fix (`src/core/zl_updater.c`, `src/core/zl_zc_installer.c`)**: Isolated update downloads to `extras/.updater_tmp` so `zl_install_zucompleluxe()` no longer deletes the freshly downloaded archive before installing it.
+- **Host-OS Asset Selection (`src/core/zl_updater.c`, `src/core/zl_zc_installer.c`)**: Prioritized the native host OS release archive (`linux*.tar.gz` on Linux, `windows*.zip` on Windows, `macos*.tar.gz` on macOS, `.ipa` on iOS, `android*.zip` on Android) instead of selecting Android ZIPs on desktop.
+- **Uniform Software Updates Modal (`src/core/zl_ui_state.c`, `src/core/zl_zc_installer.c`)**: Recorded installed `ZuLuxer` version metadata in `extras/patch/ZuLuxer/.zl_zc_meta.ini`, unified the `ZuLuxer` subtitle format with `ZuCompleluxe` and `ZuPather`, and replaced the mismatched `Releases` button with uniform `Update` / `Install` / `Up to date` buttons.
+- **CI/CD Speedup (`.github/workflows/ci.yml`)**: Switched macOS/iOS jobs to `macos-15`, added `concurrency` cancellation, Homebrew caching, and parallelized Windows/macOS/iOS builds.
+
 ## [0.2] - 2026-12-29
 
 ### Added

@@ -8,6 +8,10 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-windows-mingw:
     name: Build Windows (MinGW32 WinXP SP3)
@@ -39,8 +43,8 @@ jobs:
             -DCMAKE_C_FLAGS="-O2 -I/tmp/gifdeps/include -I${SYSROOT}/include" \
             -DCMAKE_EXE_LINKER_FLAGS="-L/tmp/gifdeps/lib -L${SYSROOT}/lib"
           cmake --build .ci_build_win32 --parallel
-          test -f builds_v0.2/ZuLauncher.exe
-          python3 - builds_v0.2/ZuLauncher.exe <<'PYEOF'
+          test -f builds_v0.2.1/ZuLauncher.exe
+          python3 - builds_v0.2.1/ZuLauncher.exe <<'PYEOF'
           import struct, sys
 
           ALLOWED = {
@@ -99,16 +103,22 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ZuLauncher-MinGW-x86
-          path: builds_v0.2/ZuLauncher.exe
+          path: builds_v0.2.1/ZuLauncher.exe
 
   build-macos:
     name: macOS - Cocoa/OpenGL App Bundle (arm64)
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 15
-    needs: [build-windows-mingw]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Cache Homebrew downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-${{ runner.os }}-${{ runner.arch }}-v1
+          restore-keys: brew-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install Homebrew dependencies
         run: |
@@ -167,9 +177,8 @@ jobs:
 
   build-ios:
     name: iOS - UIKit/GLES2 IPA & Simulator (arm64)
-    runs-on: macos-26-intel
+    runs-on: macos-15
     timeout-minutes: 25
-    needs: [build-windows-mingw]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

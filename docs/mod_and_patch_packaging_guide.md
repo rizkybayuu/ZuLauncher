@@ -1,8 +1,8 @@
 # ZuLauncher Mod & Patch Packaging Guide
 
-Standard specification for packaging custom **Zuma Mods** and **Engine Patches** as archives (`.zip`, etc.) or folders so **ZuLauncher** can validate, import, isolate, and launch them cleanly on **Windows**, **Linux**, and **Android**.
+Standard specification for packaging custom **Zuma Mods** and **Engine Patches** as archives (`.zip`, etc.) or folders so **ZuLauncher** can validate, import, isolate, and launch them cleanly on **Windows**, **Linux**, **macOS**, **iOS**, and **Android**.
 
-All rules in this guide match the exact implementation in `src/core/zl_mod_installer.c`, `src/core/zl_archive.c`, `src/core/zl_extras.c`, `src/core/zl_stage_win.c`, `src/core/zl_fs.c`, and `compat/common/zc_vfs.c`.
+All rules in this guide match the exact implementation in `src/core/zl_mod_installer.c`, `src/core/zl_migrator.c`, `src/core/zl_archive.c`, `src/core/zl_extras.c`, `src/core/zl_stage_win.c`, `src/core/zl_fs.c`, and `compat/common/zc_vfs.c`.
 
 ---
 
@@ -15,12 +15,14 @@ ZuLauncher keeps the root *Zuma Deluxe* installation (`./`) strictly **Vanilla**
 ├── Zuma.exe (or popcapgame1.exe)   # Untouched Vanilla executable
 ├── images/ levels/ sounds/ ...     # Untouched Vanilla assets
 ├── userdata/                       # Vanilla saves (and shared saves when enabled)
-├── ZuLauncher.exe / .AppImage      # Launcher binary (desktop)
+├── ZuLauncher.exe / .AppImage / .app # Launcher binary (desktop)
 └── extras/
     ├── mods/
-    │   └── <ModName>/              # Asset/level/content mods (e.g. Zuma Compleluxe)
+    │   ├── Zuma Compleluxe/        # Asset/level/content mods
+    │   └── Zuma Luxor Enhanced/    # (e.g. Zuma Compleluxe, Zuma Luxor Enhanced)
     ├── patch/
-    │   └── <PatchName>/            # Binary engine patches (e.g. ZuCompleluxe)
+    │   ├── ZuCompleluxe/           # Pure-engine binary patches
+    │   └── ZuLuxer/                # (e.g. ZuCompleluxe, ZuLuxer)
     ├── tools/
     │   └── ZuPather/               # Optional editor tools managed separately
     ├── userdata/
@@ -31,7 +33,7 @@ ZuLauncher keeps the root *Zuma Deluxe* installation (`./`) strictly **Vanilla**
     ├── zulauncher.ini              # Persisted launcher preferences & safeguards
     ├── .runtime/                   # Ephemeral Windows NTFS hardlink staging (auto-cleaned)
     ├── .installer_tmp/             # Temporary installer staging (auto-cleaned)
-    └── .aot_cache/                 # Cached native AOT translation artifacts (Linux/Android)
+    └── .aot_cache/                 # Cached native AOT translation artifacts (Linux/macOS/iOS/Android)
 ```
 
 ---
@@ -49,6 +51,8 @@ MyCustomMod/
 │   └── <level folders & curve files (.dat)>
 ├── images/
 │   └── <replacement or custom images>
+├── imagescustomres/                # Optional resolution-scaled / widescreen / WebP / extra-color assets
+│   └── ...
 ├── fonts/
 │   └── <custom font definitions & textures>
 ├── sounds/
@@ -56,8 +60,11 @@ MyCustomMod/
 ├── music/
 │   └── <custom music tracks (.mo3 / .ogg)>
 └── properties/
-    ├── resources.xml
-    └── overlay.xml                 # Optional
+    ├── resources.xml               # Optional base resource overrides
+    ├── resources_extra.xml         # Optional extra resource definitions
+    ├── layout.xml                  # Optional widescreen layout overrides
+    ├── overlay.xml                 # Optional UI overlay definitions
+    └── transitions.xml             # Optional transition definitions
 ```
 
 > Only include the folders/files your mod actually adds or overrides. ZuLauncher automatically falls back to the active Patch and then Vanilla `./` for every missing file.
@@ -94,20 +101,22 @@ Both of the following `.zip` layouts are accepted:
 
 ## 3. Standard **Patch** Structure (`extras/patch/<PatchName>/`)
 
-Use a **Patch** package when distributing a modified executable, sidecar DLL modules, or high-resolution/engine-specific generated assets (such as `ZuCompleluxe`).
+Use a **Patch** package strictly for the **pure-engine layer**: a patched executable, sidecar DLL modules, and engine configuration/manifests (matching live `extras/patch/ZuCompleluxe/` and `extras/patch/ZuLuxer/`).
 
 ```text
 MyEnginePatch/
 ├── Zuma.exe                        # Optional patched PE (or popcapgame1.exe / Zuma Deluxe.exe)
 ├── modules/
-│   └── *.dll                       # Sidecar DLL plugins
-├── imagescustomres/                # Optional resolution-scaled / extra-color assets
-│   └── ...
+│   └── *.dll                       # Sidecar DLL plugins (e.g. zumadisplay.dll, zumacustommap.dll, ...)
 └── properties/
-    ├── zucomplexconf.ini           # Optional engine configuration
-    ├── layout.xml                  # Optional widescreen layout manifest
-    └── resources_extra.xml         # Optional extra resource definitions
+    ├── zucomplexconf.ini           # Engine / sidecar enable-disable configuration
+    ├── layout.xml                  # Dynamic / widescreen layout manifest
+    └── resources_extra.xml         # Extra engine resource definitions (optional)
 ```
+
+> **Pure-Engine Contract (`zl_migrator.c`):**
+> - Do **NOT** place `images/`, `imagescustomres/`, `levels/`, `fonts/`, `sounds/`, `music/`, `properties/resources.xml`, `properties/overlay.xml`, or `properties/transitions.xml` inside `extras/patch/<PatchName>/`. Those content and visual assets belong in **`extras/mods/<ModName>/`**.
+> - `.zl_zc_meta.ini` (seen inside `extras/patch/ZuCompleluxe/`) is internal metadata managed automatically by ZuLauncher — do **not** author or bundle it manually.
 
 ---
 
@@ -117,16 +126,16 @@ When you import a folder or archive via **Install Mod / Patch...**, `zl_probe_mo
 
 ### Recognized Top-Level Domain Folders (Case-Insensitive)
 
-| Folder | Valid Package? | Classification Signal |
-| :--- | :--- | :--- |
-| `levels/` | Yes | Mod |
-| `images/` | Yes | Mod |
-| `fonts/` | Yes | Mod |
-| `sounds/` | Yes | Mod |
-| `music/` | Yes | Mod |
-| `properties/` | Yes | Mod |
-| `modules/` | Yes | **Patch** (for folders, `modules/` containing `*.dll` or top-level `modules/` marks Patch) |
-| `imagescustomres/` | Yes | **Patch** |
+| Folder | Valid Package? | Classification Signal | Destination Under Pure-Engine Contract |
+| :--- | :--- | :--- | :--- |
+| `levels/` | Yes | Mod | `extras/mods/<ModName>/` |
+| `images/` | Yes | Mod | `extras/mods/<ModName>/` |
+| `imagescustomres/` | Yes | Probe signal (`Patch`), **routed to Mod by `zl_migrator.c`** | `extras/mods/<ModName>/` (do not keep in `extras/patch/`) |
+| `fonts/` | Yes | Mod | `extras/mods/<ModName>/` |
+| `sounds/` | Yes | Mod | `extras/mods/<ModName>/` |
+| `music/` | Yes | Mod | `extras/mods/<ModName>/` |
+| `properties/` | Yes | Mod (`zucomplexconf.ini`, `layout.xml`, `resources_extra.xml` allowed in Patch) | Split by role (`resources.xml`, `overlay.xml`, `transitions.xml` -> Mod) |
+| `modules/` | Yes | **Patch** (for folders, `modules/` containing `*.dll` or top-level `modules/` marks Patch) | `extras/patch/<PatchName>/` |
 
 ### Recognized Patched Executables
 
@@ -188,12 +197,12 @@ The installed folder name under `extras/mods/` or `extras/patch/` is derived fro
 
 When launching a **Mod + Patch** pair:
 
-- **Engine/Patch-priority files** (`modules/*`, root `*.exe`, and on Linux/Android `properties/zucomplexconf.ini` / `.inf`):
+- **Engine/Patch-priority files** (`modules/*`, root `*.exe`, and on Linux/macOS/iOS/Android `properties/zucomplexconf.ini` / `.inf`):
   `Patch -> Mod -> Vanilla ./`
-- **Content/Asset files** (`levels/`, `images/`, `fonts/`, `sounds/`, `music/`, `properties/`):
+- **Content/Asset files** (`levels/`, `images/`, `imagescustomres/`, `fonts/`, `sounds/`, `music/`, `properties/`):
   `Mod -> Patch -> Vanilla ./`
   - *Windows (`zl_stage_win.c`)*: Hardlinks `Vanilla ./` -> overlays `Patch` -> overlays `Mod` (preserving `Patch` `modules/` and `<GameExe>` when a Patch is active).
-  - *Linux & Android (`zc_vfs.c`)*: Resolves reads dynamically through `Patch -> Mod -> Vanilla ./` for patch-priority paths and `Mod -> Patch -> Vanilla ./` for all other paths.
+  - *Linux, macOS, iOS & Android (`zc_vfs.c`)*: Resolves reads dynamically through `Patch -> Mod -> Vanilla ./` for patch-priority paths and `Mod -> Patch -> Vanilla ./` for all other paths.
 
 ### Special / Ignored Files
 
@@ -254,11 +263,12 @@ For teams or partnered projects integrating with ZuLauncher's online catalog (`e
 
 Before sharing your `.zip` mod or patch:
 
-- [ ] Domain folders (`levels/`, `images/`, `sounds/`, `music/`, `fonts/`, `properties/`, `modules/`, `imagescustomres/`) are at the archive root (or at most **1 wrapper folder** deep).
-- [ ] No `userdata/` saves, `zumatest.log`, `bak/` backups, or `partner.xml` included.
+- [ ] Domain folders (`levels/`, `images/`, `imagescustomres/`, `sounds/`, `music/`, `fonts/`, `properties/`, `modules/`) are at the archive root (or at most **1 wrapper folder** deep).
+- [ ] `extras/patch/<PatchName>/` obeys the pure-engine contract only (`Zuma.exe`, `modules/*.dll`, `properties/{zucomplexconf.ini,layout.xml,resources_extra.xml}`) — no `images/`, `imagescustomres/`, `levels/`, `fonts/`, `sounds/`, `music/`, `resources.xml`, `overlay.xml`, or `transitions.xml`.
+- [ ] No `userdata/` saves, `.zl_zc_meta.ini`, `zumatest.log`, `bak/` backups, or `partner.xml` included.
 - [ ] No retail commercial `.exe` / `.pak` files bundled in public open-source releases (only your own modified assets/levels or patcher output).
 - [ ] No `..` paths, absolute paths, or forbidden characters (`< > | ? * "`).
-- [ ] Compressed as standard **`.zip` (DEFLATE)** for full Windows/Linux/Android compatibility.
+- [ ] Compressed as standard **`.zip` (DEFLATE)** for full Windows/Linux/macOS/iOS/Android compatibility.
 
 ### Example Packaging Commands
 

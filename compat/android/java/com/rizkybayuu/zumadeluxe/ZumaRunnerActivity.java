@@ -2336,12 +2336,14 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         windowBox.setBackgroundColor(dlgBgCol);
         windowBox.setPadding(dp(this, 12), dp(this, 10), dp(this, 12), dp(this, 10));
 
+        boolean isZlxChk = isZuLuxerPatch();
         String patchVer = getInstalledPatchVersion();
-        String editionTag = (editionLite == 1)
-                ? "Lite " + patchVer
-                : patchVer;
+        String editionTag = isZlxChk
+                ? patchVer
+                : ((editionLite == 1) ? ("Lite " + patchVer) : patchVer);
         TextView title = new TextView(this);
-        title.setText(String.format(Locale.US, "ZuCompleluxe %s - Module & Dependency Checker", editionTag));
+        title.setText(String.format(Locale.US, "%s %s - Module & Dependency Checker",
+                isZlxChk ? "ZuLuxer" : "ZuCompleluxe", editionTag));
         title.setTextColor(txtMainCol);
         title.setTextSize(15.0f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2533,10 +2535,13 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
 
         /* Group 1: Game & Patch Information (100% identical fields to Windows zumadllchecker.dll) */
         LinearLayout infoGroup = makeGroupCard("Game & Patch Information", dark, cardBgCol, borderCol, hdrCol);
+        boolean isZlxMeta = isZuLuxerPatch();
         String patchVerMeta = getInstalledPatchVersion();
-        String patchDesc = (editionLite == 1)
-                ? ("ZuCompleluxe " + patchVerMeta + " Lite")
-                : ("ZuCompleluxe " + patchVerMeta);
+        String patchDesc = isZlxMeta
+                ? ("ZuLuxer " + patchVerMeta)
+                : ((editionLite == 1)
+                        ? ("ZuCompleluxe " + patchVerMeta + " Lite")
+                        : ("ZuCompleluxe " + patchVerMeta));
         Runnable openDevGithub = new Runnable() {
             @Override
             public void run() {
@@ -2875,10 +2880,13 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         titleCol.addView(subtitle);
         headerRow.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
 
+        boolean isZlxErr = isZuLuxerPatch();
         String patchVerErr = getInstalledPatchVersion();
-        String editionTag = (editionLite == 1)
-                ? ("Lite " + patchVerErr)
-                : ("ZuCompleluxe " + patchVerErr);
+        String editionTag = isZlxErr
+                ? ("ZuLuxer " + patchVerErr)
+                : ((editionLite == 1)
+                        ? ("Lite " + patchVerErr)
+                        : ("ZuCompleluxe " + patchVerErr));
         GradientDrawable edPillBg = new GradientDrawable();
         edPillBg.setShape(GradientDrawable.RECTANGLE);
         edPillBg.setCornerRadius(dp(this, 4));
@@ -3091,7 +3099,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             public void onClick(View v) {
                 try {
                     boolean[] truncated = new boolean[1];
-                    String url = buildCrashIssueUrl(true, editionLite, getInstalledPatchVersion(), safeTitle, safeReport, truncated);
+                    String url = buildCrashIssueUrl(true, editionLite, isZuLuxerPatch(), getInstalledPatchVersion(), safeTitle, safeReport, truncated);
                     if (truncated[0]) {
                         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                         if (cm != null) {
@@ -3118,7 +3126,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             public void onClick(View v) {
                 try {
                     boolean[] truncated = new boolean[1];
-                    String url = buildCrashIssueUrl(false, editionLite, getInstalledPatchVersion(), safeTitle, safeReport, truncated);
+                    String url = buildCrashIssueUrl(false, editionLite, isZuLuxerPatch(), getInstalledPatchVersion(), safeTitle, safeReport, truncated);
                     if (truncated[0]) {
                         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                         if (cm != null) {
@@ -3507,19 +3515,33 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         return "";
     }
 
-    private String getInstalledPatchVersion() {
-        String tag = readPatchMetaValue("tag");
-        return !tag.isEmpty() ? tag : ZUCOMPLELUXE_VERSION;
+    private boolean isZuLuxerPatch() {
+        String ed = readPatchMetaValue("edition");
+        if (ed.equalsIgnoreCase("zuluxer")) return true;
+        if (overlayPatchDir != null && !overlayPatchDir.isEmpty()) {
+            if (new File(overlayPatchDir, "modules/zumaluxorport.dll").isFile()) return true;
+        }
+        String gd = (gameDir != null && !gameDir.isEmpty()) ? gameDir : defaultGameDir;
+        if (gd != null && !gd.isEmpty()) {
+            if (new File(gd, "modules/zumaluxorport.dll").isFile()) return true;
+        }
+        return false;
     }
 
-    private static String buildCrashIssueUrl(boolean isGitHub, int editionLite,
+    private String getInstalledPatchVersion() {
+        String tag = readPatchMetaValue("tag");
+        if (!tag.isEmpty()) return tag;
+        return isZuLuxerPatch() ? "v0.1.1" : ZUCOMPLELUXE_VERSION;
+    }
+
+    private static String buildCrashIssueUrl(boolean isGitHub, int editionLite, boolean isZuluxer,
                                              String patchVer,
                                              String safeTitle, String safeReport,
                                              boolean[] outTruncated) throws java.io.UnsupportedEncodingException {
         final int maxUrlBytes = 7600;
-        String ver = (patchVer != null && !patchVer.isEmpty()) ? patchVer : ZUCOMPLELUXE_VERSION;
-        String repo = (editionLite == 1) ? "ZuCompleluxe-lite" : "ZuCompleluxe";
-        String issueTitle = "[Crash][" + ((editionLite == 1) ? "Lite " : "Full ")
+        String ver = (patchVer != null && !patchVer.isEmpty()) ? patchVer : (isZuluxer ? "v0.1.1" : ZUCOMPLELUXE_VERSION);
+        String repo = isZuluxer ? "ZuLuxer" : ((editionLite == 1) ? "ZuCompleluxe-lite" : "ZuCompleluxe");
+        String issueTitle = "[Crash][" + (isZuluxer ? "ZuLuxer " : ((editionLite == 1) ? "Lite " : "Full "))
                 + ver + " Android] " + safeTitle;
         String baseUrl = isGitHub
                 ? ("https://github.com/rizkybayuu/" + repo + "/issues/new")

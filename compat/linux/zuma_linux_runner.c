@@ -2017,6 +2017,12 @@ int main(int argc, char **argv) {
         char *err_summary = strdup(g_runner.shim.crash_summary);
         char *err_path    = strdup(g_runner.shim.crash_path);
         char *err_text    = strdup(g_runner.shim.crash_text);
+        {
+            char zlx_f[1024];
+            if (zc_vfs_resolve_file(game_dir, "modules/zumaluxorport.dll", zlx_f, sizeof(zlx_f))) {
+                setenv("ZL_IS_ZULUXER", "1", 1);
+            }
+        }
         zc_native_runner_destroy(&g_runner);
         zc_linux_show_error_report(err_title, err_summary, err_path, err_text,
                                    (ZUCOMPLELUXE_EDITION_LITE != 0) ? 1 : 0);

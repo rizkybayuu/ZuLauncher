@@ -1388,9 +1388,16 @@ bool zl_install_zuluxer(
         zl_path_join(mp, sizeof(mp), pdir, ".zl_zc_meta.ini");
         FILE *mfp = fopen(mp, "wb");
         if (mfp) {
-            fprintf(mfp, "tag=%s\nfull_game=%d\nwidth=%d\nheight=%d\n",
+            fprintf(mfp,
+                    "edition=zuluxer\n"
+                    "tag=%s\n"
+                    "full_game=%d\n"
+                    "target_w=%d\n"
+                    "target_h=%d\n"
+                    "provider=%s\n",
                     installed_tag[0] ? installed_tag : "v0.1.1",
-                    eff.full_game ? 1 : 0, eff.target_w, eff.target_h);
+                    eff.full_game ? 1 : 0, eff.target_w, eff.target_h,
+                    eff.from_local_file ? "local" : "github");
             fclose(mfp);
         }
     }

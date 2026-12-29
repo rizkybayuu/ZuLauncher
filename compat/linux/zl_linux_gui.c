@@ -940,6 +940,13 @@ static void *worker_thread_main(void *arg) {
                 }
                 if (pver[0]) setenv("ZL_PATCH_VER", pver, 1);
                 else unsetenv("ZL_PATCH_VER");
+                {
+                    char zlx_found[ZL_PATH_MAX];
+                    bool is_zlx = (patch_dir[0] && zl_resolve_ci_file(patch_dir, "modules/zumaluxorport.dll", zlx_found, sizeof(zlx_found))) ||
+                                  (mod_dir[0] && zl_resolve_ci_file(mod_dir, "modules/zumaluxorport.dll", zlx_found, sizeof(zlx_found)));
+                    if (is_zlx) setenv("ZL_IS_ZULUXER", "1", 1);
+                    else unsetenv("ZL_IS_ZULUXER");
+                }
                 const char *av[18];
                 int ai = 0;
                 av[ai++] = runner_bin;

@@ -21,9 +21,15 @@
 #define ZUCOMPLELUXE_VERSION "v0.9.1"
 #endif
 
+static bool zer_is_zuluxer(void) {
+    const char *z = getenv("ZL_IS_ZULUXER");
+    return (z && strcmp(z, "1") == 0);
+}
+
 static const char *zer_patch_version(void) {
     const char *pv = getenv("ZL_PATCH_VER");
-    return (pv && pv[0]) ? pv : ZUCOMPLELUXE_VERSION;
+    if (pv && pv[0]) return pv;
+    return zer_is_zuluxer() ? "v0.1.1" : ZUCOMPLELUXE_VERSION;
 }
 
 typedef struct {
@@ -288,16 +294,20 @@ static void zer_url_encode(const char *src, char *dst, size_t cap) {
 static bool zer_open_issue_url(const char *title, const char *summary,
                                const char *report_text, int is_lite, bool is_github) {
     const size_t max_url_bytes = 7600u;
+    bool is_zlx = zer_is_zuluxer();
     const char *base_url = is_github
-        ? (is_lite ? "https://github.com/rizkybayuu/ZuCompleluxe-lite/issues/new"
-                   : "https://github.com/rizkybayuu/ZuCompleluxe/issues/new")
-        : (is_lite ? "https://gitlab.com/rizkybayuu/ZuCompleluxe-lite/-/issues/new"
-                   : "https://gitlab.com/rizkybayuu/ZuCompleluxe/-/issues/new");
+        ? (is_zlx ? "https://github.com/rizkybayuu/ZuLuxer/issues/new"
+                  : (is_lite ? "https://github.com/rizkybayuu/ZuCompleluxe-lite/issues/new"
+                             : "https://github.com/rizkybayuu/ZuCompleluxe/issues/new"))
+        : (is_zlx ? "https://gitlab.com/rizkybayuu/ZuLuxer/-/issues/new"
+                  : (is_lite ? "https://gitlab.com/rizkybayuu/ZuCompleluxe-lite/-/issues/new"
+                             : "https://gitlab.com/rizkybayuu/ZuCompleluxe/-/issues/new"));
     const char *q_prefix = is_github ? "?title=" : "?issue[title]=";
     const char *q_mid    = is_github ? "&body="  : "&issue[description]=";
     char ed_str_buf[96];
     snprintf(ed_str_buf, sizeof(ed_str_buf),
-             is_lite ? "ZuCompleluxe Lite %.32s" : "ZuCompleluxe %.32s",
+             is_zlx ? "ZuLuxer %.32s"
+                    : (is_lite ? "ZuCompleluxe Lite %.32s" : "ZuCompleluxe %.32s"),
              zer_patch_version());
     const char *ed_str = ed_str_buf;
     const char *src_report = report_text ? report_text : "";
@@ -397,7 +407,8 @@ void zc_linux_show_error_report(const char *title, const char *summary,
     const char *use_report  = (report_text && report_text[0]) ? report_text : use_summary;
     char ed_badge_buf[96];
     snprintf(ed_badge_buf, sizeof(ed_badge_buf),
-             is_lite ? "ZuCompleluxe Lite %.32s" : "ZuCompleluxe %.32s",
+             zer_is_zuluxer() ? "ZuLuxer %.32s"
+                              : (is_lite ? "ZuCompleluxe Lite %.32s" : "ZuCompleluxe %.32s"),
              zer_patch_version());
     const char *ed_badge = ed_badge_buf;
 

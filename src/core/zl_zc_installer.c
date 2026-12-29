@@ -19,6 +19,9 @@
 #endif
 #include <windows.h>
 #else
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -472,9 +475,16 @@ static bool extract_assets_from_apk_or_exe(const char *bin_path, const char *ass
             const char *dst_rel = NULL;
             if (strncmp(rel, "assets/", 7) == 0) {
                 dst_rel = rel + 7;
+            } else if (strncmp(rel, "Payload/", 8) == 0) {
+                const char *ap = strstr(rel, ".app/assets/");
+                if (ap) dst_rel = ap + 12;
             } else if (strncmp(rel, "modules/", 8) == 0 ||
                        strncmp(rel, "patch-only/", 11) == 0 ||
-                       strncmp(rel, "full-game/", 10) == 0) {
+                       strncmp(rel, "full-game/", 10) == 0 ||
+                       strncmp(rel, "fonts/", 6) == 0 ||
+                       strncmp(rel, "images/", 7) == 0 ||
+                       strncmp(rel, "levels/", 7) == 0 ||
+                       strncmp(rel, "properties/", 11) == 0) {
                 dst_rel = rel;
             }
             if (!dst_rel || !dst_rel[0]) continue;
@@ -557,6 +567,7 @@ static bool extract_appimage_assets(const char *appimage_path, const char *work_
 typedef struct {
     const char *ext_dir;
     char apk_path[ZL_PATH_MAX];
+    char ipa_path[ZL_PATH_MAX];
     char exe_path[ZL_PATH_MAX];
     char appimg_path[ZL_PATH_MAX];
     char direct_assets_dir[ZL_PATH_MAX];
@@ -577,11 +588,14 @@ static int find_inner_pkg_cb(const ZlWalkEntry *ent, void *ctx) {
         return 0;
     }
     const char *bn = zl_path_basename(ent->rel_path);
-    if (!f->apk_path[0] && ci_ends_with(bn, ".apk") && ci_contains(bn, "zucompleluxe")) {
+    bool is_known = (ci_contains(bn, "zucompleluxe") || ci_contains(bn, "zuluxer"));
+    if (!f->apk_path[0] && ci_ends_with(bn, ".apk") && is_known) {
         snprintf(f->apk_path, sizeof(f->apk_path), "%s", full_p);
-    } else if (!f->exe_path[0] && ci_ends_with(bn, ".exe") && ci_contains(bn, "zucompleluxe")) {
+    } else if (!f->ipa_path[0] && ci_ends_with(bn, ".ipa") && is_known) {
+        snprintf(f->ipa_path, sizeof(f->ipa_path), "%s", full_p);
+    } else if (!f->exe_path[0] && ci_ends_with(bn, ".exe") && is_known) {
         snprintf(f->exe_path, sizeof(f->exe_path), "%s", full_p);
-    } else if (!f->appimg_path[0] && ci_ends_with(bn, ".appimage") && ci_contains(bn, "zucompleluxe")) {
+    } else if (!f->appimg_path[0] && ci_ends_with(bn, ".appimage") && is_known) {
         snprintf(f->appimg_path, sizeof(f->appimg_path), "%s", full_p);
     }
     return 0;
@@ -605,7 +619,7 @@ bool zl_unpack_zucompleluxe_package(
     zl_path_join(assets_dir, sizeof(assets_dir), work_dir, "zc_assets");
     zl_mkdir_p(assets_dir);
 
-    if (ci_ends_with(pkg_path, ".exe") || ci_ends_with(pkg_path, ".apk")) {
+    if (ci_ends_with(pkg_path, ".exe") || ci_ends_with(pkg_path, ".apk") || ci_ends_with(pkg_path, ".ipa")) {
         if (ci_ends_with(pkg_path, ".exe") && out_exe_path && exe_cap > 0) {
             snprintf(out_exe_path, exe_cap, "%s", pkg_path);
         }
@@ -648,6 +662,8 @@ bool zl_unpack_zucompleluxe_package(
     /* Priority: APK (contains full cross-platform assets+modules) -> EXE -> AppImage -> loose assets/ dir */
     if (pf.apk_path[0]) {
         extract_assets_from_apk_or_exe(pf.apk_path, assets_dir, logger, log_ctx);
+    } else if (pf.ipa_path[0]) {
+        extract_assets_from_apk_or_exe(pf.ipa_path, assets_dir, logger, log_ctx);
     } else if (pf.exe_path[0]) {
         if (out_exe_path && exe_cap > 0) snprintf(out_exe_path, exe_cap, "%s", pf.exe_path);
         extract_assets_from_apk_or_exe(pf.exe_path, assets_dir, logger, log_ctx);
@@ -1190,6 +1206,9 @@ static bool pick_zuluxer_host_asset_url(
 #if defined(_WIN32)
             if (ci_contains(fname, "windows") && ci_ends_with(fname, ".zip")) score = 120;
             else if (ci_ends_with(fname, ".exe")) score = 110;
+#elif defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+            if (ci_contains(fname, "ios") && ci_ends_with(fname, ".zip")) score = 120;
+            else if (ci_ends_with(fname, ".ipa")) score = 110;
 #elif defined(__APPLE__)
             if (ci_contains(fname, "macos") && ci_ends_with(fname, ".tar.gz")) score = 120;
 #elif defined(__ANDROID__)
@@ -1322,8 +1341,26 @@ bool zl_install_zuluxer(
     }
 
     char exec_path[ZL_PATH_MAX];
+    char assets_dir[ZL_PATH_MAX] = {0};
     snprintf(exec_path, sizeof(exec_path), "%s", pkg_path);
-    if (zl_archive_is_supported(pkg_path)) {
+#if defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+    bool use_inproc_assets = true;
+#else
+    bool use_inproc_assets = (ci_ends_with(pkg_path, ".apk") || ci_ends_with(pkg_path, ".ipa"));
+#endif
+    if (use_inproc_assets) {
+        if (logger) {
+            char msg[320];
+            snprintf(msg, sizeof(msg), "[UNPACK] Extracting ZuLuxer assets from %s...", zl_path_basename(pkg_path));
+            logger(msg, log_ctx);
+        }
+        if (!zl_unpack_zucompleluxe_package(pkg_path, tmp_root, exec_path, sizeof(exec_path),
+                                            assets_dir, sizeof(assets_dir), logger, log_ctx)) {
+            if (logger) logger("[ERROR] Failed extracting ZuLuxer assets/modules for in-process patching.", log_ctx);
+            zl_rm_tree(tmp_root);
+            return false;
+        }
+    } else if (zl_archive_is_supported(pkg_path)) {
         char unpack_dir[ZL_PATH_MAX], aerr[256] = {0};
         zl_path_join(unpack_dir, sizeof(unpack_dir), tmp_root, "unpacked");
         zl_mkdir_p(unpack_dir);
@@ -1373,7 +1410,7 @@ bool zl_install_zuluxer(
     }
 
     if (logger) logger("[PATCH] Running ZuLuxer patcher inside isolated staging...", log_ctx);
-    bool patched = hooks->run_patcher(exec_path, "", stage_dir, &eff, logger, log_ctx);
+    bool patched = hooks->run_patcher(exec_path, assets_dir, stage_dir, &eff, logger, log_ctx);
     if (!patched) {
         if (logger) logger("[ERROR] ZuLuxer patcher failed in staging.", log_ctx);
         zl_rm_tree(tmp_root);
@@ -1395,7 +1432,7 @@ bool zl_install_zuluxer(
                     "target_w=%d\n"
                     "target_h=%d\n"
                     "provider=%s\n",
-                    installed_tag[0] ? installed_tag : "v0.1.1",
+                    installed_tag[0] ? installed_tag : "v0.1.2",
                     eff.full_game ? 1 : 0, eff.target_w, eff.target_h,
                     eff.from_local_file ? "local" : "github");
             fclose(mfp);

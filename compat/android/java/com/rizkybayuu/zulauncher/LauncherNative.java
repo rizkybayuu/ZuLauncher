@@ -25,11 +25,17 @@ public final class LauncherNative {
     public static native void nativeRenderFrame(float dtSec);
 
     public static native void nativeOnTouch(int action, float x, float y);
+    public static native void nativeOnRightClick(float x, float y);
     public static native void nativeOnScroll(float x, float y, float dx, float dy);
+    public static native void nativeOnTextInput(String text);
+    public static native void nativeOnKey(int keyCode, boolean ctrlDown);
+    public static native boolean nativeIsTextInputActive();
 
     public static native void nativeSetGameDir(String dirPath);
     public static native void nativeBeginModSource(String path);
     public static native void nativeSetZcLocalPkg(String path);
+    public static native void nativeSetLuxorPath(String path);
+    public static native void nativeSetZuluxerLocalPkg(String path);
     public static native void nativePasteToken(String token);
 
     public static native boolean nativeIsBusy();

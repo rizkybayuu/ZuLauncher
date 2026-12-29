@@ -249,6 +249,9 @@ static void *browse_worker_main(void *arg) {
     } else if (job->action == ZL_ACTION_PICK_LUXOR_DIR) {
         ok = pick_dialog_linux(true, "Select Luxor Folder (containing data/data.mjz)", job->start_dir, picked, sizeof(picked));
     } else if (job->action == ZL_ACTION_PICK_LUXOR_MJZ) {
+#if defined(__APPLE__)
+        ok = (zl_macos_pick_file(job->start_dir, "Select Luxor data.mjz File", picked, sizeof(picked)) == 1);
+#else
         if (has_executable_in_path("zenity")) {
             char start[ZL_PATH_MAX];
             snprintf(start, sizeof(start), "%s/", job->start_dir[0] ? job->start_dir : ".");
@@ -262,7 +265,11 @@ static void *browse_worker_main(void *arg) {
         } else {
             ok = pick_dialog_linux(false, "Select Luxor data.mjz File", job->start_dir, picked, sizeof(picked));
         }
+#endif
     } else if (job->action == ZL_ACTION_PICK_ZULUXER_LOCAL_FILE) {
+#if defined(__APPLE__)
+        ok = (zl_macos_pick_file(job->start_dir, "Select ZuLuxer Package", picked, sizeof(picked)) == 1);
+#else
         if (has_executable_in_path("zenity")) {
             char start[ZL_PATH_MAX];
             snprintf(start, sizeof(start), "%s/", job->start_dir[0] ? job->start_dir : ".");
@@ -276,6 +283,7 @@ static void *browse_worker_main(void *arg) {
         } else {
             ok = pick_dialog_linux(false, "Select ZuLuxer Package", job->start_dir, picked, sizeof(picked));
         }
+#endif
     }
 
     pthread_mutex_lock(&g_browse_mtx);
@@ -676,7 +684,18 @@ static bool linux_run_zc_patcher(const char *pkg_or_exe_path, const char *assets
             if (logger) logger("[ERROR] ZuLuxer package path is empty.", log_ctx);
             return false;
         }
-        chmod(pkg_or_exe_path, 0755);
+        char resolved_exec[ZL_PATH_MAX];
+        snprintf(resolved_exec, sizeof(resolved_exec), "%s", pkg_or_exe_path);
+#if defined(__APPLE__)
+        size_t plen = strlen(resolved_exec);
+        while (plen > 1 && resolved_exec[plen - 1] == '/') resolved_exec[--plen] = '\0';
+        if (plen > 4 && strcasecmp(resolved_exec + plen - 4, ".app") == 0) {
+            char inner[ZL_PATH_MAX];
+            snprintf(inner, sizeof(inner), "%s/Contents/MacOS/zucompleluxe-patcher", resolved_exec);
+            snprintf(resolved_exec, sizeof(resolved_exec), "%s", inner);
+        }
+#endif
+        chmod(resolved_exec, 0755);
         int pfd[2];
         if (pipe(pfd) != 0) return false;
         pid_t pid = fork();
@@ -692,7 +711,7 @@ static bool linux_run_zc_patcher(const char *pkg_or_exe_path, const char *assets
                      opts->target_h > 0 ? opts->target_h : 675);
             char *av[12];
             int ac = 0;
-            av[ac++] = (char *)pkg_or_exe_path;
+            av[ac++] = resolved_exec;
             av[ac++] = (char *)"patch";
             av[ac++] = (char *)stage_dir;
             av[ac++] = (char *)"--luxor-dir";
@@ -705,7 +724,7 @@ static bool linux_run_zc_patcher(const char *pkg_or_exe_path, const char *assets
                 av[ac++] = res_arg;
             }
             av[ac] = NULL;
-            execv(pkg_or_exe_path, av);
+            execv(resolved_exec, av);
             perror("execv ZuLuxer failed");
             _exit(127);
         }

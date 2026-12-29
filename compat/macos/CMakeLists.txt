@@ -5,7 +5,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 set(ZC_MACOS_DEPS_DIR "" CACHE PATH "Optional custom deps prefix (include/ and lib/)")
-set(ZC_MACOS_MIN_VER "10.14" CACHE STRING "Minimum macOS deployment target (10.14 for x86_64/Universal, 11.0 for arm64)")
+set(ZC_MACOS_MIN_VER "10.9" CACHE STRING "Minimum macOS deployment target (10.9 for x86_64/Universal, 11.0 for arm64)")
 
 set(ZL_COMPAT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(ZL_REPO_ROOT   "${CMAKE_CURRENT_SOURCE_DIR}/../..")
@@ -93,6 +93,7 @@ add_executable(zulauncher-runner
     "${ZL_COMPAT_ROOT}/linux/zuma_linux_error_ui.c"
     "${ZL_COMPAT_ROOT}/common/zc_clay_gles.c"
     "${ZL_COMPAT_ROOT}/linux/zuma_linux_runner.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/zl_macos_bridge.m"
 )
 
 target_include_directories(zulauncher-runner PRIVATE ${ZL_COMMON_INCLUDE_DIRS})

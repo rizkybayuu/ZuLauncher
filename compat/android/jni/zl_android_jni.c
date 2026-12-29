@@ -4,6 +4,8 @@
 #include "zl_extras.h"
 #include "zl_fs.h"
 #include "zl_migrator.h"
+#include "zl_luxor_synth.h"
+#include "zl_mo3_compress.h"
 #include "zl_mod_installer.h"
 #include "zl_repo_auth.h"
 #include "zl_ui_state.h"
@@ -45,8 +47,10 @@ typedef enum {
     WORK_NONE = 0,
     WORK_SETUP_SEPARATE,
     WORK_INSTALL_ZC,
+    WORK_INSTALL_ZULUXER,
     WORK_UPD_ZC,
-    WORK_INSTALL_FEATURED
+    WORK_INSTALL_FEATURED,
+    WORK_COMPRESS_MO3
 } ZlAndroidWorkKind;
 
 typedef struct {
@@ -56,6 +60,7 @@ typedef struct {
     ZlRepoAuth auth_copy;
     ZlUpdateCheckResult upd_copy;
     ZlFeaturedEntry feat_entry;
+    char compress_mod_name[256];
 } AndroidWorkerArgs;
 
 typedef struct {
@@ -231,11 +236,20 @@ static bool android_run_zc_patcher(const char *pkg_or_exe_path, const char *asse
     memset(&p, 0, sizeof(p));
     p.target_dir = stage_dir;
     p.assets_root_dir = assets_dir;
-    p.is_lite = opts->is_lite;
-    p.full_game_mode = opts->full_game;
-    p.official_spheres = opts->official_spheres;
-    p.width = (opts->target_w > 0) ? opts->target_w : 1200;
-    p.height = (opts->target_h > 0) ? opts->target_h : 675;
+    p.is_zuluxer = opts->is_zuluxer;
+    if (opts->is_zuluxer) {
+        p.is_lite = false;
+        p.full_game_mode = false;
+        p.official_spheres = true;
+        p.width = 640;
+        p.height = 480;
+    } else {
+        p.is_lite = opts->is_lite;
+        p.full_game_mode = opts->full_game;
+        p.official_spheres = opts->official_spheres;
+        p.width = (opts->target_w > 0) ? opts->target_w : 1200;
+        p.height = (opts->target_h > 0) ? opts->target_h : 675;
+    }
     p.comp_checked = NULL;
     p.logger = android_patcher_log_bridge;
 
@@ -244,6 +258,12 @@ static bool android_run_zc_patcher(const char *pkg_or_exe_path, const char *asse
     bool ok = zc_android_patch_game(&p, &res);
     if (!ok && res.message[0]) {
         android_log_cb(res.message, NULL);
+    }
+    if (ok && opts->is_zuluxer) {
+        ok = zl_luxor_synth_apply(stage_dir, opts->luxor_path, android_patcher_log_bridge);
+        if (!ok) {
+            android_log_cb("[ERROR] Luxor asset synthesis failed (data.mjz).", NULL);
+        }
     }
     return ok;
 }
@@ -347,6 +367,15 @@ static void *worker_thread_main(void *arg) {
         hooks.http = &s_android_http;
         hooks.auth = &wa->auth_copy;
         ok = zl_apply_zucompleluxe_update(wa->game_root, &wa->upd_copy, &wa->auth_copy, &hooks, android_log_cb, NULL);
+    } else if (wa->kind == WORK_INSTALL_ZULUXER) {
+        ZlZcPlatformHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.http_get = android_http_get;
+        hooks.http_download = android_http_download;
+        hooks.run_patcher = android_run_zc_patcher;
+        hooks.http = &s_android_http;
+        hooks.auth = &wa->auth_copy;
+        ok = zl_install_zuluxer(wa->game_root, &wa->zc_opts, &hooks, android_log_cb, NULL);
     } else if (wa->kind == WORK_INSTALL_FEATURED) {
         ZlZcPlatformHooks hooks;
         memset(&hooks, 0, sizeof(hooks));
@@ -356,6 +385,22 @@ static void *worker_thread_main(void *arg) {
         hooks.http = &s_android_http;
         hooks.auth = &wa->auth_copy;
         ok = zl_featured_install_entry(wa->game_root, &wa->feat_entry, &wa->auth_copy, &s_android_http, &hooks, android_log_cb, NULL);
+    } else if (wa->kind == WORK_COMPRESS_MO3) {
+        char mod_dir[ZL_PATH_MAX], mo3_p[ZL_PATH_MAX];
+        snprintf(mod_dir, sizeof(mod_dir), "%s/%s/%s", wa->game_root, ZL_MODS_REL, wa->compress_mod_name);
+        if (!zl_resolve_ci_file(mod_dir, "music/zuma.mo3", mo3_p, sizeof(mo3_p))) {
+            android_log_cb("[INFO] No music/zuma.mo3 found in this mod.", NULL);
+            ok = false;
+        } else {
+            ZlMo3CompressStats cs;
+            memset(&cs, 0, sizeof(cs));
+            ok = zl_mo3_compress_file_in_place(mo3_p, &cs, android_log_cb, NULL);
+            if (ok && cs.already_compressed) {
+                android_log_cb("[INFO] music/zuma.mo3 is already compressed.", NULL);
+            } else if (ok && cs.samples_compressed == 0) {
+                android_log_cb("[INFO] music/zuma.mo3 could not be reduced further.", NULL);
+            }
+        }
     }
 
     pthread_mutex_lock(&s_ui_mtx);
@@ -365,8 +410,12 @@ static void *worker_thread_main(void *arg) {
         zl_ui_push_log(&s_ui, ok ? "[DONE] Separated into extras/ cleanly!" : "[FAIL] Separation failed.");
     } else if (wa->kind == WORK_INSTALL_ZC || wa->kind == WORK_UPD_ZC) {
         zl_ui_push_log(&s_ui, ok ? "[DONE] ZuCompleluxe ready in extras/!" : "[FAIL] ZuCompleluxe operation failed.");
+    } else if (wa->kind == WORK_INSTALL_ZULUXER) {
+        zl_ui_push_log(&s_ui, ok ? "[DONE] ZuLuxer installed into extras/!" : "[FAIL] ZuLuxer installation failed.");
     } else if (wa->kind == WORK_INSTALL_FEATURED) {
         zl_ui_push_log(&s_ui, ok ? "[DONE] Partnered package installed into extras/." : "[FAIL] Partnered package install failed.");
+    } else if (wa->kind == WORK_COMPRESS_MO3) {
+        zl_ui_push_log(&s_ui, ok ? "[DONE] Music compression finished." : "[INFO] Music compression skipped.");
     }
     s_worker_active = false;
     s_dirty = true;
@@ -382,7 +431,10 @@ static void start_worker_locked(ZlAndroidWorkKind kind, const char *title) {
     if (!wa) return;
     wa->kind = kind;
     snprintf(wa->game_root, sizeof(wa->game_root), "%s", s_ui.game_root);
-    wa->zc_opts = s_ui.zc_opts;
+    wa->zc_opts = (kind == WORK_INSTALL_ZULUXER) ? s_ui.zlx_opts : s_ui.zc_opts;
+    if (kind == WORK_INSTALL_ZULUXER) wa->zc_opts.is_zuluxer = true;
+    snprintf(wa->compress_mod_name, sizeof(wa->compress_mod_name), "%s",
+             s_ui.compress_mod_name[0] ? s_ui.compress_mod_name : s_ui.cfg.selected_mod);
     wa->auth_copy = s_ui.auth;
     wa->upd_copy = s_ui.updates;
     if (s_ui.selected_featured_idx >= 0 && s_ui.selected_featured_idx < s_ui.featured.count) {
@@ -413,11 +465,30 @@ static void dispatch_pending_action_locked(void) {
     if (act == ZL_ACTION_NONE) return;
 
     switch (act) {
-        case ZL_ACTION_PICK_ZUMA_DIR:     queue_java_action_locked("PICK_ZUMA_DIR"); break;
-        case ZL_ACTION_PICK_MOD_ARCHIVE:  queue_java_action_locked("PICK_MOD_UNIFIED"); break;
-        case ZL_ACTION_PICK_MOD_DIR:      queue_java_action_locked("PICK_MOD_UNIFIED"); break;
-        case ZL_ACTION_PICK_MOD_UNIFIED:  queue_java_action_locked("PICK_MOD_UNIFIED"); break;
-        case ZL_ACTION_PICK_ZC_LOCAL_FILE: queue_java_action_locked("PICK_ZC_FILE"); break;
+        case ZL_ACTION_PICK_ZUMA_DIR:         queue_java_action_locked("PICK_ZUMA_DIR"); break;
+        case ZL_ACTION_PICK_MOD_ARCHIVE:      queue_java_action_locked("PICK_MOD_FILE"); break;
+        case ZL_ACTION_PICK_MOD_DIR:          queue_java_action_locked("PICK_MOD_DIR"); break;
+        case ZL_ACTION_PICK_MOD_UNIFIED:      queue_java_action_locked("PICK_MOD_UNIFIED"); break;
+        case ZL_ACTION_PICK_ZC_LOCAL_FILE:    queue_java_action_locked("PICK_ZC_FILE"); break;
+        case ZL_ACTION_PICK_LUXOR_DIR:        queue_java_action_locked("PICK_LUXOR_DIR"); break;
+        case ZL_ACTION_PICK_LUXOR_MJZ:        queue_java_action_locked("PICK_LUXOR_MJZ"); break;
+        case ZL_ACTION_PICK_ZULUXER_LOCAL_FILE: queue_java_action_locked("PICK_ZULUXER_FILE"); break;
+        case ZL_ACTION_RUN_ZULUXER_INSTALL: {
+            char mjz[ZL_PATH_MAX] = {0}, merr[192] = {0};
+            if (!zl_validate_luxor_source(s_ui.zlx_opts.luxor_path, mjz, sizeof(mjz), merr, sizeof(merr))) {
+                char emsg[256];
+                snprintf(emsg, sizeof(emsg), "[ERROR] %s", merr[0] ? merr : "Select valid Luxor folder or data.mjz file.");
+                zl_ui_push_log(&s_ui, emsg);
+                s_dirty = true;
+            } else {
+                s_ui.zlx_opts.is_zuluxer = true;
+                start_worker_locked(WORK_INSTALL_ZULUXER, "Installing ZuLuxer...");
+            }
+            break;
+        }
+        case ZL_ACTION_COMPRESS_MOD_MO3:
+            start_worker_locked(WORK_COMPRESS_MO3, "Compressing music (.mo3)...");
+            break;
         case ZL_ACTION_GRANT_STORAGE:     queue_java_action_locked("GRANT_STORAGE"); break;
         case ZL_ACTION_EXIT:              queue_java_action_locked("EXIT"); break;
         case ZL_ACTION_SETUP_SEPARATE:
@@ -430,8 +501,13 @@ static void dispatch_pending_action_locked(void) {
         case ZL_ACTION_APPLY_ALL_UPDATES:
             start_worker_locked(WORK_UPD_ZC, "Updating ZuCompleluxe...");
             break;
-        case ZL_ACTION_APPLY_LAUNCHER_UPDATE:
         case ZL_ACTION_DOWNLOAD_ZUPATHER:
+        case ZL_ACTION_LAUNCH_ZUPATHER:
+            zl_ui_push_log(&s_ui, "[INFO] ZuPather is not available on Android/iOS. Requires Windows, Linux, or macOS.");
+            s_ui.modal = ZL_MODAL_ZUPATHER;
+            s_dirty = true;
+            break;
+        case ZL_ACTION_APPLY_LAUNCHER_UPDATE:
         case ZL_ACTION_OPEN_URL:
             if (s_ui.pending_url[0]) {
                 snprintf(s_queued_action, sizeof(s_queued_action), "OPEN_URL|%s", s_ui.pending_url);
@@ -732,8 +808,21 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnTouch(
         s_ptr_x = lx;
         s_ptr_y = ly;
         s_ptr_down = false;
+        if (action == 3) s_clicked_pending = false;
         zl_ui_handle_pointer_up(&s_ui);
     }
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnRightClick(
+    JNIEnv *env, jclass cls, jfloat x, jfloat y) {
+    (void)env; (void)cls;
+    float sc = zc_clay_gles_ui_scale();
+    if (sc < 0.5f) sc = 1.0f;
+    pthread_mutex_lock(&s_ui_mtx);
+    zl_ui_handle_right_click(&s_ui, x / sc, y / sc);
     s_dirty = true;
     pthread_mutex_unlock(&s_ui_mtx);
 }
@@ -749,6 +838,42 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnScroll(
     zl_ui_handle_scroll_ex(&s_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(), x / sc, dx, dy, false);
     s_dirty = true;
     pthread_mutex_unlock(&s_ui_mtx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnTextInput(
+    JNIEnv *env, jclass cls, jstring j_text) {
+    (void)cls;
+    const char *t = j_text ? (*env)->GetStringUTFChars(env, j_text, NULL) : NULL;
+    if (t) {
+        pthread_mutex_lock(&s_ui_mtx);
+        zl_ui_on_text_input(&s_ui, t);
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
+        (*env)->ReleaseStringUTFChars(env, j_text, t);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnKey(
+    JNIEnv *env, jclass cls, jint keyCode, jboolean ctrlDown) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&s_ui_mtx);
+    zl_ui_on_key(&s_ui, (int)keyCode, ctrlDown == JNI_TRUE);
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeIsTextInputActive(
+    JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&s_ui_mtx);
+    bool active = (s_ui.modal == ZL_MODAL_RENAME_ITEM ||
+                   s_ui.modal == ZL_MODAL_GITHUB ||
+                   s_ui.modal == ZL_MODAL_GITLAB);
+    pthread_mutex_unlock(&s_ui_mtx);
+    return active ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -798,6 +923,46 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSetZcLocalPkg(JNIEnv *env, j
         pthread_mutex_lock(&s_ui_mtx);
         s_ui.zc_opts.from_local_file = true;
         snprintf(s_ui.zc_opts.local_pkg_path, sizeof(s_ui.zc_opts.local_pkg_path), "%s", p);
+        char lmsg[320];
+        snprintf(lmsg, sizeof(lmsg), "[ZC] Selected local package: %s", zl_path_basename(p));
+        zl_ui_push_log(&s_ui, lmsg);
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
+        (*env)->ReleaseStringUTFChars(env, j_path, p);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSetLuxorPath(JNIEnv *env, jclass cls, jstring j_path) {
+    (void)cls;
+    const char *p = j_path ? (*env)->GetStringUTFChars(env, j_path, NULL) : NULL;
+    if (p) {
+        pthread_mutex_lock(&s_ui_mtx);
+        snprintf(s_ui.zlx_opts.luxor_path, sizeof(s_ui.zlx_opts.luxor_path), "%s", p);
+        char mjz[ZL_PATH_MAX] = {0}, merr[192] = {0}, msg[384];
+        if (zl_validate_luxor_source(p, mjz, sizeof(mjz), merr, sizeof(merr))) {
+            snprintf(msg, sizeof(msg), "[LUXOR] Valid Luxor source: %s", mjz);
+        } else {
+            snprintf(msg, sizeof(msg), "[WARN] %s", merr[0] ? merr : "Invalid Luxor path.");
+        }
+        zl_ui_push_log(&s_ui, msg);
+        s_dirty = true;
+        pthread_mutex_unlock(&s_ui_mtx);
+        (*env)->ReleaseStringUTFChars(env, j_path, p);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_rizkybayuu_zulauncher_LauncherNative_nativeSetZuluxerLocalPkg(JNIEnv *env, jclass cls, jstring j_path) {
+    (void)cls;
+    const char *p = j_path ? (*env)->GetStringUTFChars(env, j_path, NULL) : NULL;
+    if (p) {
+        pthread_mutex_lock(&s_ui_mtx);
+        s_ui.zlx_opts.from_local_file = true;
+        snprintf(s_ui.zlx_opts.local_pkg_path, sizeof(s_ui.zlx_opts.local_pkg_path), "%s", p);
+        char lmsg[320];
+        snprintf(lmsg, sizeof(lmsg), "[ZULUXER] Selected local package: %s", zl_path_basename(p));
+        zl_ui_push_log(&s_ui, lmsg);
         s_dirty = true;
         pthread_mutex_unlock(&s_ui_mtx);
         (*env)->ReleaseStringUTFChars(env, j_path, p);

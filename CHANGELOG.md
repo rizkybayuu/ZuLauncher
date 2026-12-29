@@ -1,5 +1,15 @@
 # Changelog
 
+## [v0.2.2] - 2026-12-29
+
+### Fixed
+- Android & cross-platform SAF file/folder pickers and native save export (`ACTION_CREATE_DOCUMENT`, `NSSavePanel`, iOS document export).
+- In-process `ZuLuxer` Android/iOS installation support and standalone `ZuLuxer` Luxor folder/`data.mjz` picker.
+- Explicit desktop-only notice for `ZuPather` on Android/iOS (requires Windows, Linux, or macOS).
+- Lowered Intel `x86_64` macOS minimum deployment target from `10.14` to **`10.9 Mavericks`** (`mach_absolute_time` / `gettimeofday` replacing macOS 10.12 `clock_gettime`; `--minos` flag + `sdl2-compat` classic SDL2 warning).
+- Added 2-finger simultaneous tap right-click (`Rename` / `Compress Music (.mo3)` / `Remove`) and uniform soft/physical keyboard input on Android & iOS (`LauncherSurfaceView` + `<UIKeyInput>`).
+- Added 2-finger vertical swipe scroll (`WM_MOUSEWHEEL`), hardware `ACTION_SCROLL`, and physical keyboard nav keys across embedded Android/iOS runner; synced `zumaachievement.dll` in Checker.
+
 ## [v0.2.1] - 2026-12-29
 
 ### Fixed

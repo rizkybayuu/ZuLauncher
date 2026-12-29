@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPAT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$COMPAT_DIR/.." && pwd)"
-VERSION="v0.2.1"
+VERSION="v0.2.2"
 
 CROSS_ROOT="${ANDROID_CROSS_ROOT:-/run/media/rizkybayuu_/RizkybySSD/.android-cross}"
 NDK_DIR="${ANDROID_NDK_ROOT:-$CROSS_ROOT/ndk/android-ndk-r27c}"
@@ -161,6 +161,7 @@ build_launcher_so_for_abi() {
         "$REPO_ROOT/src/vendored/zc_pe_stages_ext.c"
         "$REPO_ROOT/src/vendored/zc_pe_verifier.c"
         "$REPO_ROOT/src/vendored/zc_x86.c"
+        "$REPO_ROOT/src/vendored/zl_luxor_synth.c"
         "$COMPAT_DIR/native_runtime/zc_elf_emit.c"
         "$COMPAT_DIR/native_runtime/zc_arm64_emit.c"
         "$COMPAT_DIR/native_runtime/zc_x86_64_emit.c"

@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -24,15 +25,24 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.InputType;
+import android.view.HapticFeedbackConstants;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.Toast;
@@ -54,8 +64,13 @@ import java.util.Locale;
 public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callback {
     private static final int REQ_LEGACY_STORAGE    = 1101;
     private static final int REQ_ALL_FILES         = 1102;
-    private static final int REQ_OPEN_DOC_TREE     = 1103;
-    private static final int REQ_OPEN_DOC_TREE_MOD = 1104;
+    private static final int REQ_OPEN_DOC_TREE       = 1103;
+    private static final int REQ_OPEN_DOC_TREE_MOD   = 1104;
+    private static final int REQ_OPEN_DOC_TREE_LUXOR = 1105;
+    private static final int REQ_OPEN_DOC_MOD_FILE   = 1106;
+    private static final int REQ_OPEN_DOC_ZC_FILE    = 1107;
+    private static final int REQ_OPEN_DOC_ZLX_FILE   = 1108;
+    private static final int REQ_OPEN_DOC_LUXOR_MJZ  = 1109;
     private static final String PREFS_NAME      = "zulauncher_prefs";
     private static final String KEY_LAST_DIR    = "last_game_dir";
 
@@ -65,6 +80,183 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
     private Thread renderThread;
     private float screenDensity = 2.5f;
     private Handler uiHandler;
+    private boolean lastTextInputActive = false;
+    private boolean softKeyboardVisible = false;
+    private int touchMaxPtrs = 0;
+    private long touchDownMs = 0L;
+    private boolean twoFingerMoved = false;
+    private float twoMidX = 0.0f;
+    private float twoMidY = 0.0f;
+    private float twoLastY = 0.0f;
+    private final float[] touchAnchorX = new float[2];
+    private final float[] touchAnchorY = new float[2];
+    private final boolean[] touchAnchorValid = new boolean[2];
+    private boolean mouseRightDown = false;
+
+    private final class LauncherSurfaceView extends SurfaceView {
+        LauncherSurfaceView(Context ctx) {
+            super(ctx);
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+        }
+
+        @Override
+        public boolean onCheckIsTextEditor() {
+            return true;
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN
+                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | EditorInfo.IME_ACTION_DONE;
+            return new BaseInputConnection(this, false) {
+                @Override
+                public boolean commitText(CharSequence text, int newCursorPosition) {
+                    if (text != null) {
+                        activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < text.length(); i++) {
+                            char c = text.charAt(i);
+                            if (c == '\n') {
+                                if (sb.length() > 0) {
+                                    LauncherNative.nativeOnTextInput(sb.toString());
+                                    sb.setLength(0);
+                                }
+                                LauncherNative.nativeOnKey(13, false);
+                            } else if (c >= 0x20 && c <= 0x7E) {
+                                sb.append(c);
+                            }
+                        }
+                        if (sb.length() > 0) {
+                            LauncherNative.nativeOnTextInput(sb.toString());
+                        }
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean setComposingText(CharSequence text, int newCursorPosition) {
+                    return commitText(text, newCursorPosition);
+                }
+
+                @Override
+                public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                    activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                    int count = Math.min(Math.max(beforeLength, 1), 16);
+                    for (int i = 0; i < count; i++) {
+                        LauncherNative.nativeOnKey(8, false);
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean sendKeyEvent(KeyEvent event) {
+                    if (event != null) {
+                        return ZuLauncherActivity.this.dispatchKeyEvent(event);
+                    }
+                    return super.sendKeyEvent(event);
+                }
+
+                @Override
+                public boolean performEditorAction(int actionCode) {
+                    activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                    LauncherNative.nativeOnKey(13, false);
+                    hideSoftKeyboard();
+                    return true;
+                }
+            };
+        }
+    }
+
+    private void showSoftKeyboard() {
+        if (surfaceView == null) return;
+        surfaceView.requestFocus();
+        surfaceView.post(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed() || surfaceView == null) return;
+                try {
+                    surfaceView.requestFocus();
+                    InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        boolean ok = imm.showSoftInput(surfaceView, InputMethodManager.SHOW_IMPLICIT);
+                        if (!ok) {
+                            imm.showSoftInput(surfaceView, InputMethodManager.SHOW_FORCED);
+                        }
+                        softKeyboardVisible = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private void hideSoftKeyboard() {
+        softKeyboardVisible = false;
+        if (surfaceView == null) return;
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(surfaceView.getWindowToken(), 0);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_DEL) {
+            activeRenderUntilMs = System.currentTimeMillis() + 600L;
+            LauncherNative.nativeOnKey(8, false);
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            if (event == null || event.getRepeatCount() == 0) {
+                activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                LauncherNative.nativeOnKey(13, false);
+            }
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (event == null || event.getRepeatCount() == 0) {
+                activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                LauncherNative.nativeOnKey(27, false);
+            }
+            return true;
+        }
+        if (event != null && event.isCtrlPressed() && keyCode == KeyEvent.KEYCODE_V) {
+            if (event.getRepeatCount() == 0) {
+                activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                LauncherNative.nativeOnKey('V', true);
+            }
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                || keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_PAGE_DOWN) {
+            float step = (keyCode == KeyEvent.KEYCODE_DPAD_UP) ? 1.5f
+                       : (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) ? -1.5f
+                       : (keyCode == KeyEvent.KEYCODE_PAGE_UP) ? 6.0f : -6.0f;
+            float cx = surfaceView != null ? surfaceView.getWidth() * 0.5f : 0.0f;
+            float cy = surfaceView != null ? surfaceView.getHeight() * 0.5f : 0.0f;
+            activeRenderUntilMs = System.currentTimeMillis() + 600L;
+            LauncherNative.nativeOnScroll(cx, cy, 0.0f, step);
+            return true;
+        }
+        if (event != null && !event.isCtrlPressed() && !event.isAltPressed()
+                && LauncherNative.nativeIsTextInputActive()) {
+            int uc = event.getUnicodeChar();
+            if (uc >= 0x20 && uc <= 0x7E) {
+                activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                LauncherNative.nativeOnTextInput(String.valueOf((char) uc));
+                return true;
+            }
+        }
+        return super.onKeyDown(keyCode, event);
+    }
 
     private final Runnable actionPoller = new Runnable() {
         @Override
@@ -74,6 +266,13 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                 handleJavaAction(cmd);
                 cmd = LauncherNative.nativePollJavaAction();
             }
+            boolean textActive = LauncherNative.nativeIsTextInputActive();
+            if (textActive && !lastTextInputActive) {
+                showSoftKeyboard();
+            } else if (!textActive && (lastTextInputActive || softKeyboardVisible)) {
+                hideSoftKeyboard();
+            }
+            lastTextInputActive = textActive;
             if (!isFinishing() && !isDestroyed()) {
                 uiHandler.postDelayed(this, LauncherNative.nativeIsBusy() ? 50L : 120L);
             }
@@ -99,23 +298,129 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
 
         final FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF16181C);
-        surfaceView = new SurfaceView(this);
+        surfaceView = new LauncherSurfaceView(this);
         surfaceView.getHolder().addCallback(this);
+        final float multiSlop = Math.max(20.0f, 24.0f * screenDensity);
         surfaceView.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
                 activeRenderUntilMs = System.currentTimeMillis() + 600L;
                 int act = event.getActionMasked();
-                int nativeAct;
-                switch (act) {
-                    case MotionEvent.ACTION_DOWN:   nativeAct = 0; break;
-                    case MotionEvent.ACTION_UP:     nativeAct = 1; break;
-                    case MotionEvent.ACTION_MOVE:   nativeAct = 2; break;
-                    case MotionEvent.ACTION_CANCEL: nativeAct = 3; break;
-                    default: return true;
+                boolean isMouse = event.isFromSource(InputDevice.SOURCE_MOUSE)
+                        || event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
+                if (isMouse) {
+                    if (act == MotionEvent.ACTION_DOWN
+                            && (event.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) {
+                        mouseRightDown = true;
+                        LauncherNative.nativeOnRightClick(event.getX(), event.getY());
+                        return true;
+                    }
+                    if (mouseRightDown) {
+                        if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                            mouseRightDown = false;
+                        }
+                        return true;
+                    }
                 }
-                LauncherNative.nativeOnTouch(nativeAct, event.getX(), event.getY());
-                return true;
+                long now = SystemClock.uptimeMillis();
+                switch (act) {
+                    case MotionEvent.ACTION_DOWN: {
+                        touchMaxPtrs = 1;
+                        touchDownMs = now;
+                        twoFingerMoved = false;
+                        touchAnchorValid[0] = false;
+                        touchAnchorValid[1] = false;
+                        int pid = event.getPointerId(0);
+                        if (pid >= 0 && pid < 2) {
+                            touchAnchorX[pid] = event.getX(0);
+                            touchAnchorY[pid] = event.getY(0);
+                            touchAnchorValid[pid] = true;
+                        }
+                        if (lastTextInputActive) {
+                            showSoftKeyboard();
+                        }
+                        LauncherNative.nativeOnTouch(0, event.getX(0), event.getY(0));
+                        return true;
+                    }
+                    case MotionEvent.ACTION_POINTER_DOWN: {
+                        int pcount = event.getPointerCount();
+                        if (touchMaxPtrs == 1) {
+                            LauncherNative.nativeOnTouch(3, event.getX(0), event.getY(0));
+                        }
+                        if (pcount > touchMaxPtrs) touchMaxPtrs = pcount;
+                        if (pcount >= 2) {
+                            touchAnchorValid[0] = false;
+                            touchAnchorValid[1] = false;
+                            for (int i = 0; i < 2; i++) {
+                                int pid = event.getPointerId(i);
+                                if (pid >= 0 && pid < 2) {
+                                    touchAnchorX[pid] = event.getX(i);
+                                    touchAnchorY[pid] = event.getY(i);
+                                    touchAnchorValid[pid] = true;
+                                }
+                            }
+                            twoMidX = (event.getX(0) + event.getX(1)) * 0.5f;
+                            twoMidY = (event.getY(0) + event.getY(1)) * 0.5f;
+                            twoLastY = twoMidY;
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_MOVE: {
+                        int pcount = event.getPointerCount();
+                        if (pcount > touchMaxPtrs) touchMaxPtrs = pcount;
+                        if (touchMaxPtrs >= 2) {
+                            if (pcount >= 2) {
+                                float mx = (event.getX(0) + event.getX(1)) * 0.5f;
+                                float my = (event.getY(0) + event.getY(1)) * 0.5f;
+                                for (int i = 0; i < 2; i++) {
+                                    int pid = event.getPointerId(i);
+                                    if (pid >= 0 && pid < 2 && touchAnchorValid[pid]) {
+                                        float dx = event.getX(i) - touchAnchorX[pid];
+                                        float dy = event.getY(i) - touchAnchorY[pid];
+                                        if (dx * dx + dy * dy > multiSlop * multiSlop) {
+                                            twoFingerMoved = true;
+                                        }
+                                    }
+                                }
+                                float dyScroll = (my - twoLastY) * 0.05f;
+                                twoLastY = my;
+                                if (twoFingerMoved && dyScroll != 0.0f) {
+                                    LauncherNative.nativeOnScroll(mx, my, 0.0f, dyScroll);
+                                }
+                            }
+                            return true;
+                        }
+                        LauncherNative.nativeOnTouch(2, event.getX(0), event.getY(0));
+                        return true;
+                    }
+                    case MotionEvent.ACTION_POINTER_UP:
+                        return true;
+                    case MotionEvent.ACTION_UP: {
+                        if (touchMaxPtrs == 2 && !twoFingerMoved && (now - touchDownMs <= 450L)) {
+                            surfaceView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                            LauncherNative.nativeOnRightClick(twoMidX, twoMidY);
+                        } else if (touchMaxPtrs == 1) {
+                            LauncherNative.nativeOnTouch(1, event.getX(0), event.getY(0));
+                        }
+                        touchMaxPtrs = 0;
+                        twoFingerMoved = false;
+                        touchAnchorValid[0] = false;
+                        touchAnchorValid[1] = false;
+                        return true;
+                    }
+                    case MotionEvent.ACTION_CANCEL: {
+                        if (touchMaxPtrs == 1) {
+                            LauncherNative.nativeOnTouch(3, event.getX(0), event.getY(0));
+                        }
+                        touchMaxPtrs = 0;
+                        twoFingerMoved = false;
+                        touchAnchorValid[0] = false;
+                        touchAnchorValid[1] = false;
+                        return true;
+                    }
+                    default:
+                        return true;
+                }
             }
         });
         surfaceView.setOnGenericMotionListener(new View.OnGenericMotionListener() {
@@ -379,47 +684,96 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         if ("GRANT_STORAGE".equals(cmd)) {
             requestStoragePerm();
         } else if ("PICK_ZUMA_DIR".equals(cmd)) {
-            try {
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                startActivityForResult(i, REQ_OPEN_DOC_TREE);
-            } catch (Exception e) {
-                showFsPicker(LauncherNative.nativeGetGameDir(), true, false, null, new PathCallback() {
-                    @Override public void onPicked(String p) {
-                        LauncherNative.nativeSetGameDir(p);
-                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LAST_DIR, p).apply();
-                        activeRenderUntilMs = System.currentTimeMillis() + 500L;
-                    }
-                });
-            }
+            openSystemFolderPicker(REQ_OPEN_DOC_TREE, LauncherNative.nativeGetGameDir(), new PathCallback() {
+                @Override public void onPicked(String p) {
+                    LauncherNative.nativeSetGameDir(p);
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LAST_DIR, p).apply();
+                    activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                }
+            });
         } else if ("PICK_MOD_DIR".equals(cmd) || "PICK_PATCH_DIR".equals(cmd)) {
-            try {
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                startActivityForResult(i, REQ_OPEN_DOC_TREE_MOD);
-            } catch (Exception e) {
-                showFsPicker(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
-                        true, false, null, new PathCallback() {
-                            @Override public void onPicked(String p) {
-                                LauncherNative.nativeBeginModSource(p);
-                                activeRenderUntilMs = System.currentTimeMillis() + 500L;
-                            }
-                        });
-            }
-        } else if ("PICK_MOD_UNIFIED".equals(cmd) || "PICK_MOD_ZIP".equals(cmd)) {
-            showFsPicker(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
-                    true, true,
+            openSystemFolderPicker(REQ_OPEN_DOC_TREE_MOD,
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
+                    new PathCallback() {
+                        @Override public void onPicked(String p) {
+                            LauncherNative.nativeBeginModSource(p);
+                            activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                        }
+                    });
+        } else if ("PICK_MOD_FILE".equals(cmd) || "PICK_MOD_ZIP".equals(cmd)) {
+            openSystemFilePicker(REQ_OPEN_DOC_MOD_FILE,
                     new String[] { ".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2" },
                     new PathCallback() {
                         @Override public void onPicked(String p) {
                             LauncherNative.nativeBeginModSource(p);
-                            activeRenderUntilMs = System.currentTimeMillis() + 500L;
+                            activeRenderUntilMs = System.currentTimeMillis() + 600L;
                         }
                     });
+        } else if ("PICK_MOD_UNIFIED".equals(cmd)) {
+            final String[] choices = new String[] {
+                "Select Archive File (.zip / .7z / .rar / .tar.gz)...",
+                "Select Mod / Patch Folder..."
+            };
+            new AlertDialog.Builder(this)
+                    .setTitle("Install Mod or Patch")
+                    .setItems(choices, new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int which) {
+                            if (which == 0) {
+                                handleJavaAction("PICK_MOD_FILE");
+                            } else {
+                                handleJavaAction("PICK_MOD_DIR");
+                            }
+                        }
+                    })
+                    .setNeutralButton("In-App Browser", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            showFsPicker(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
+                                    true, true,
+                                    new String[] { ".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2" },
+                                    new PathCallback() {
+                                        @Override public void onPicked(String p) {
+                                            LauncherNative.nativeBeginModSource(p);
+                                            activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                                        }
+                                    });
+                        }
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
         } else if ("PICK_ZC_FILE".equals(cmd)) {
-            showFsPicker(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
-                    false, true, new String[] { ".zip", ".exe", ".apk" }, new PathCallback() {
+            openSystemFilePicker(REQ_OPEN_DOC_ZC_FILE,
+                    new String[] { ".apk", ".zip", ".exe", ".appimage", ".ipa", ".tar.gz", ".tgz" },
+                    new PathCallback() {
                         @Override public void onPicked(String p) {
                             LauncherNative.nativeSetZcLocalPkg(p);
-                            activeRenderUntilMs = System.currentTimeMillis() + 500L;
+                            activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                        }
+                    });
+        } else if ("PICK_ZULUXER_FILE".equals(cmd)) {
+            openSystemFilePicker(REQ_OPEN_DOC_ZLX_FILE,
+                    new String[] { ".apk", ".zip", ".exe", ".appimage", ".ipa", ".tar.gz", ".tgz" },
+                    new PathCallback() {
+                        @Override public void onPicked(String p) {
+                            LauncherNative.nativeSetZuluxerLocalPkg(p);
+                            activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                        }
+                    });
+        } else if ("PICK_LUXOR_DIR".equals(cmd)) {
+            openSystemFolderPicker(REQ_OPEN_DOC_TREE_LUXOR,
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
+                    new PathCallback() {
+                        @Override public void onPicked(String p) {
+                            LauncherNative.nativeSetLuxorPath(p);
+                            activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                        }
+                    });
+        } else if ("PICK_LUXOR_MJZ".equals(cmd)) {
+            openSystemFilePicker(REQ_OPEN_DOC_LUXOR_MJZ,
+                    new String[] { ".mjz" },
+                    new PathCallback() {
+                        @Override public void onPicked(String p) {
+                            LauncherNative.nativeSetLuxorPath(p);
+                            activeRenderUntilMs = System.currentTimeMillis() + 600L;
                         }
                     });
         } else if (cmd.startsWith("LAUNCH_GAME|")) {
@@ -638,7 +992,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(30000);
-                conn.setRequestProperty("User-Agent", "ZuLauncher/0.2.1");
+                conn.setRequestProperty("User-Agent", "ZuLauncher/0.2.2");
                 if (acceptHdr != null && !acceptHdr.isEmpty()) {
                     applyHeaderLine(conn, acceptHdr, "Accept");
                 } else {
@@ -675,45 +1029,217 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         return null;
     }
 
+    private void openSystemFolderPicker(int reqCode, String fallbackDir, PathCallback fallbackCb) {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(i, reqCode);
+        } catch (Exception e) {
+            showFsPicker(fallbackDir, true, false, null, fallbackCb);
+        }
+    }
+
+    private void openSystemFilePicker(int reqCode, String[] fallbackExts, PathCallback fallbackCb) {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(i, reqCode);
+        } catch (Exception e) {
+            showFsPicker(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath(),
+                    false, true, fallbackExts, fallbackCb);
+        }
+    }
+
     private static String resolveTreeDocPath(String docId) {
         if (docId == null) return null;
+        String path = null;
         if (docId.startsWith("primary:")) {
-            return "/storage/emulated/0/" + docId.substring("primary:".length());
+            path = "/storage/emulated/0/" + docId.substring("primary:".length());
+        } else if ("primary".equals(docId)) {
+            path = "/storage/emulated/0";
+        } else if (docId.startsWith("home:")) {
+            path = "/storage/emulated/0/Documents/" + docId.substring("home:".length());
+        } else if ("home".equals(docId)) {
+            path = "/storage/emulated/0/Documents";
+        } else if (docId.startsWith("raw:")) {
+            path = docId.substring("raw:".length());
+        } else {
+            int colon = docId.indexOf(':');
+            if (colon > 0) {
+                String vol = docId.substring(0, colon);
+                String rel = docId.substring(colon + 1);
+                File cand = new File("/storage/" + vol + "/" + rel);
+                if (cand.exists()) path = cand.getAbsolutePath();
+            }
         }
-        if ("primary".equals(docId)) {
-            return "/storage/emulated/0";
+        while (path != null && path.length() > 1 && path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
         }
-        int colon = docId.indexOf(':');
-        if (colon > 0) {
-            String vol = docId.substring(0, colon);
-            String rel = docId.substring(colon + 1);
-            File cand = new File("/storage/" + vol + "/" + rel);
-            if (cand.exists()) return cand.getAbsolutePath();
+        return path;
+    }
+
+    private String queryDisplayName(Uri uri) {
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String n = c.getString(idx);
+                    if (n != null && !n.trim().isEmpty()) return n.trim();
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) c.close();
         }
-        return null;
+        String last = uri.getLastPathSegment();
+        if (last != null) {
+            int sl = Math.max(last.lastIndexOf('/'), last.lastIndexOf(':'));
+            if (sl >= 0 && sl + 1 < last.length()) last = last.substring(sl + 1);
+            if (!last.trim().isEmpty()) return last.trim();
+        }
+        return "picked_file.bin";
+    }
+
+    private static String sanitizePickedFilename(String name) {
+        String s = (name != null) ? name.trim() : "picked_file.bin";
+        int sl = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (sl >= 0) s = s.substring(sl + 1);
+        s = s.replaceAll("[^A-Za-z0-9._-]", "_");
+        while (s.startsWith(".")) s = s.substring(1);
+        return s.isEmpty() ? "picked_file.bin" : s;
+    }
+
+    private void resolvePickedFileAsync(final Uri uri, final PathCallback cb) {
+        try {
+            if (DocumentsContract.isDocumentUri(this, uri)) {
+                String docId = DocumentsContract.getDocumentId(uri);
+                String auth = uri.getAuthority();
+                String direct = null;
+                if ("com.android.externalstorage.documents".equals(auth)) {
+                    direct = resolveTreeDocPath(docId);
+                } else if (docId != null && docId.startsWith("raw:")) {
+                    direct = docId.substring(4);
+                }
+                if (direct != null) {
+                    File f = new File(direct);
+                    if (f.isFile() && f.canRead()) {
+                        cb.onPicked(f.getAbsolutePath());
+                        return;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        final String safeName = sanitizePickedFilename(queryDisplayName(uri));
+        Toast.makeText(this, "Loading " + safeName + "...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                File dir = new File(getCacheDir(), "picked");
+                if (!dir.exists()) dir.mkdirs();
+                File dst = new File(dir, safeName);
+                File tmp = new File(dir, safeName + ".tmp");
+                String err = null;
+                try (InputStream is = getContentResolver().openInputStream(uri);
+                     FileOutputStream fos = new FileOutputStream(tmp)) {
+                    if (is == null) {
+                        err = "Cannot open input stream for selected file";
+                    } else {
+                        byte[] buf = new byte[32768];
+                        int n;
+                        while ((n = is.read(buf)) > 0) {
+                            fos.write(buf, 0, n);
+                        }
+                        fos.flush();
+                    }
+                } catch (Throwable t) {
+                    err = t.getMessage();
+                }
+                if (err == null) {
+                    if (dst.exists()) dst.delete();
+                    if (!tmp.renameTo(dst)) {
+                        err = "Failed to finalize cached file";
+                    }
+                } else {
+                    try { tmp.delete(); } catch (Throwable ignored) {}
+                }
+                final String fErr = err;
+                final String fPath = dst.getAbsolutePath();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (fErr != null) {
+                            Toast.makeText(ZuLauncherActivity.this, "File import failed: " + fErr, Toast.LENGTH_LONG).show();
+                        } else {
+                            cb.onPicked(fPath);
+                        }
+                        activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                    }
+                });
+            }
+        }, "zl_saf_copy").start();
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if ((requestCode == REQ_OPEN_DOC_TREE || requestCode == REQ_OPEN_DOC_TREE_MOD)
-                && resultCode == RESULT_OK && data != null) {
-            Uri uri = data.getData();
-            if (uri != null) {
-                String docId = DocumentsContract.getTreeDocumentId(uri);
-                String resolved = resolveTreeDocPath(docId);
-                if (resolved != null) {
-                    if (requestCode == REQ_OPEN_DOC_TREE) {
-                        LauncherNative.nativeSetGameDir(resolved);
-                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LAST_DIR, resolved).apply();
-                    } else {
-                        LauncherNative.nativeBeginModSource(resolved);
-                    }
-                    activeRenderUntilMs = System.currentTimeMillis() + 500L;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        try {
+            int takeFlags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            if (takeFlags != 0) getContentResolver().takePersistableUriPermission(uri, takeFlags);
+        } catch (Throwable ignored) {
+        }
+
+        if (requestCode == REQ_OPEN_DOC_TREE || requestCode == REQ_OPEN_DOC_TREE_MOD || requestCode == REQ_OPEN_DOC_TREE_LUXOR) {
+            String docId = DocumentsContract.getTreeDocumentId(uri);
+            String resolved = resolveTreeDocPath(docId);
+            if (resolved != null) {
+                if (requestCode == REQ_OPEN_DOC_TREE) {
+                    LauncherNative.nativeSetGameDir(resolved);
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LAST_DIR, resolved).apply();
+                } else if (requestCode == REQ_OPEN_DOC_TREE_MOD) {
+                    LauncherNative.nativeBeginModSource(resolved);
                 } else {
-                    Toast.makeText(this, "Unsupported storage volume (" + docId + "). Use internal storage.", Toast.LENGTH_LONG).show();
+                    LauncherNative.nativeSetLuxorPath(resolved);
                 }
+                activeRenderUntilMs = System.currentTimeMillis() + 600L;
+            } else {
+                Toast.makeText(this, "Unsupported storage volume (" + docId + "). Use internal storage.", Toast.LENGTH_LONG).show();
             }
+        } else if (requestCode == REQ_OPEN_DOC_MOD_FILE) {
+            resolvePickedFileAsync(uri, new PathCallback() {
+                @Override public void onPicked(String p) {
+                    LauncherNative.nativeBeginModSource(p);
+                    activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                }
+            });
+        } else if (requestCode == REQ_OPEN_DOC_ZC_FILE) {
+            resolvePickedFileAsync(uri, new PathCallback() {
+                @Override public void onPicked(String p) {
+                    LauncherNative.nativeSetZcLocalPkg(p);
+                    activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                }
+            });
+        } else if (requestCode == REQ_OPEN_DOC_ZLX_FILE) {
+            resolvePickedFileAsync(uri, new PathCallback() {
+                @Override public void onPicked(String p) {
+                    LauncherNative.nativeSetZuluxerLocalPkg(p);
+                    activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                }
+            });
+        } else if (requestCode == REQ_OPEN_DOC_LUXOR_MJZ) {
+            resolvePickedFileAsync(uri, new PathCallback() {
+                @Override public void onPicked(String p) {
+                    LauncherNative.nativeSetLuxorPath(p);
+                    activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                }
+            });
         }
     }
 
@@ -729,7 +1255,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(120000);
-                conn.setRequestProperty("User-Agent", "ZuLauncher/0.2.1");
+                conn.setRequestProperty("User-Agent", "ZuLauncher/0.2.2");
                 if (acceptHdr != null && !acceptHdr.isEmpty()) {
                     applyHeaderLine(conn, acceptHdr, "Accept");
                 }

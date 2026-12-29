@@ -7,8 +7,17 @@
 #include <stdio.h>
 #include <string.h>
 
+static bool has_ci_pref(const char *s, const char *p);
+
+static bool is_mutable_cache_or_ini(const char *rel) {
+    return zl_stricmp(rel, "properties/zucomplexconf.ini") == 0 ||
+           zl_stricmp(rel, "cached_images") == 0 || has_ci_pref(rel, "cached_images/") ||
+           zl_stricmp(rel, "levels/cached_thumbnails") == 0 || has_ci_pref(rel, "levels/cached_thumbnails/") ||
+           has_ci_pref(rel, "sounds/cached_");
+}
+
 static bool is_skip_base_entry(const char *rel) {
-    /* Exclude extras/, ZuLauncher binaries, and userdata/ (handled separately per slot) */
+    /* Exclude extras/, ZuLauncher binaries, root runtime caches, leftovers, and userdata/ */
     if (zl_stricmp(rel, "extras") == 0) return true;
     if (strlen(rel) >= 7) {
         char p[8];
@@ -23,7 +32,12 @@ static bool is_skip_base_entry(const char *rel) {
         p[9] = '\0';
         if (zl_stricmp(p, "userdata/") == 0) return true;
     }
-    if (zl_stricmp(rel, "ZuLauncher.exe") == 0 || zl_stricmp(rel, "ZuLauncher") == 0) return true;
+    if (is_mutable_cache_or_ini(rel)) return true;
+    if (zl_stricmp(rel, ".zc_linux_appimage") == 0 ||
+        zl_stricmp(rel, "zuma_icon.png") == 0 ||
+        zl_stricmp(rel, "crash.txt") == 0) return true;
+    if (zl_stricmp(rel, "ZuLauncher.exe") == 0 || zl_stricmp(rel, "ZuLauncher") == 0 ||
+        zl_stricmp(rel, "ZuLauncher.AppImage") == 0) return true;
     return false;
 }
 
@@ -106,7 +120,10 @@ static int overlay_copy_cb(const ZlWalkEntry *ent, void *ctx) {
         if (!zl_mkdir_p(dst)) { c->ok = false; return -1; }
         return 0;
     }
-    if (!zl_hardlink_or_copy(src, dst)) {
+    bool copied = is_mutable_cache_or_ini(ent->rel_path)
+        ? zl_copy_file(src, dst)
+        : zl_hardlink_or_copy(src, dst);
+    if (!copied) {
         c->ok = false;
         return -1;
     }

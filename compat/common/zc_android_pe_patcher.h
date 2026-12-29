@@ -35,6 +35,7 @@ typedef struct {
     const char *target_dir;
     const char *assets_root_dir; /* Optional unpacked assets dir containing patch-only/ and full-game/ */
     bool        is_lite;
+    bool        is_zuluxer;
     bool        full_game_mode;
     bool        official_spheres;
     int         width;

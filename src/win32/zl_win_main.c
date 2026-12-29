@@ -623,6 +623,22 @@ static bool win_spawn_and_wait(const char *exe_path, const char *params, const c
 
 static bool win_run_zc_patcher(const char *pkg_or_exe_path, const char *assets_dir, const char *stage_dir,
                                const ZlZcInstallOpts *opts, zl_log_fn logger, void *log_ctx) {
+    if (opts && opts->is_zuluxer) {
+        if (!pkg_or_exe_path || !pkg_or_exe_path[0]) {
+            if (logger) logger("[ERROR] ZuLuxer executable path is empty.", log_ctx);
+            return false;
+        }
+        char params[ZL_PATH_MAX * 2 + 128];
+        snprintf(params, sizeof(params), "--cli %s --luxor-dir \"%s\" \"%s\"",
+                 opts->full_game ? "--full-game" : "--patch-only",
+                 opts->luxor_path, stage_dir);
+        DWORD exit_code = 1;
+        if (!win_spawn_and_wait(pkg_or_exe_path, params, stage_dir, &exit_code, false) || exit_code != 0) {
+            if (logger) logger("[ERROR] ZuLuxer CLI patcher returned failure.", log_ctx);
+            return false;
+        }
+        return true;
+    }
     (void)pkg_or_exe_path;
     return zl_win_inproc_patch_stage(assets_dir, stage_dir, opts, logger, log_ctx);
 }
@@ -631,6 +647,7 @@ typedef enum {
     WORK_NONE = 0,
     WORK_SETUP_SEPARATE,
     WORK_INSTALL_ZC,
+    WORK_INSTALL_ZULUXER,
     WORK_LAUNCH_GAME,
     WORK_UPD_LAUNCHER,
     WORK_UPD_ZC,
@@ -712,6 +729,16 @@ static DWORD WINAPI worker_proc(LPVOID param) {
             .ctx = NULL
         };
         ok = zl_install_zucompleluxe(g_app.ui.game_root, &g_app.ui.zc_opts, &hooks, win_log_forward, NULL);
+    } else if (kind == WORK_INSTALL_ZULUXER) {
+        ZlZcPlatformHooks hooks = {
+            .http_get = zl_win_http_get,
+            .http_download = zl_win_http_download,
+            .run_patcher = win_run_zc_patcher,
+            .http = zl_win_http_transport(),
+            .auth = &g_app.ui.auth,
+            .ctx = NULL
+        };
+        ok = zl_install_zuluxer(g_app.ui.game_root, &g_app.ui.zlx_opts, &hooks, win_log_forward, NULL);
     } else if (kind == WORK_LAUNCH_GAME) {
         ZlLaunchPlan plan;
         if (zl_prepare_launch_plan(g_app.ui.game_root, &g_app.ui.report, &g_app.ui.cfg, &plan, win_log_forward, NULL)) {
@@ -1008,6 +1035,26 @@ static void process_pending_ui_action(HWND hwnd) {
                 g_app.ui.zc_opts.from_local_file = true;
                 snprintf(g_app.ui.zc_opts.local_pkg_path, sizeof(g_app.ui.zc_opts.local_pkg_path), "%s", picked);
             }
+            break;
+        case ZL_ACTION_PICK_LUXOR_DIR:
+            if (pick_folder_dialog(hwnd, "Select Luxor Folder (containing data/data.mjz)", g_app.ui.game_root, picked, sizeof(picked))) {
+                snprintf(g_app.ui.zlx_opts.luxor_path, sizeof(g_app.ui.zlx_opts.luxor_path), "%s", picked);
+            }
+            break;
+        case ZL_ACTION_PICK_LUXOR_MJZ:
+            if (pick_file_dialog(hwnd, "Luxor Archive (data.mjz)\0*.mjz\0All Files (*.*)\0*.*\0", "Select Luxor data.mjz File", picked, sizeof(picked))) {
+                snprintf(g_app.ui.zlx_opts.luxor_path, sizeof(g_app.ui.zlx_opts.luxor_path), "%s", picked);
+            }
+            break;
+        case ZL_ACTION_PICK_ZULUXER_LOCAL_FILE:
+            if (pick_file_dialog(hwnd, "ZuLuxer Packages (*.zip;*.exe;*.apk)\0*.zip;*.exe;*.apk\0All Files (*.*)\0*.*\0", "Select ZuLuxer Package", picked, sizeof(picked))) {
+                g_app.ui.zlx_opts.from_local_file = true;
+                snprintf(g_app.ui.zlx_opts.local_pkg_path, sizeof(g_app.ui.zlx_opts.local_pkg_path), "%s", picked);
+            }
+            break;
+        case ZL_ACTION_RUN_ZULUXER_INSTALL:
+            g_app.ui.zlx_opts.is_zuluxer = true;
+            start_worker(WORK_INSTALL_ZULUXER, "Installing ZuLuxer...");
             break;
         case ZL_ACTION_SETUP_SEPARATE:
             start_worker(WORK_SETUP_SEPARATE, "Separating into extras/...");
@@ -1384,6 +1431,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 zl_ui_push_log(&g_app.ui, ok ? "[DONE] Separated into extras/ cleanly!" : "[FAIL] Separation encountered errors.");
             } else if (kind == WORK_INSTALL_ZC) {
                 zl_ui_push_log(&g_app.ui, ok ? "[DONE] ZuCompleluxe installed into extras/!" : "[FAIL] ZuCompleluxe install failed.");
+            } else if (kind == WORK_INSTALL_ZULUXER) {
+                zl_ui_push_log(&g_app.ui, ok ? "[DONE] ZuLuxer installed into extras/!" : "[FAIL] ZuLuxer install failed.");
             } else if (kind == WORK_LAUNCH_GAME) {
                 zl_ui_push_log(&g_app.ui, "[READY] Session ended.");
             } else if (kind == WORK_UPD_LAUNCHER || kind == WORK_UPD_ALL) {

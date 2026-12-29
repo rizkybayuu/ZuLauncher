@@ -32,6 +32,7 @@ set(ZL_IOS_SOURCES
     "${ZL_REPO_ROOT}/src/vendored/zc_pe_stages_ext.c"
     "${ZL_REPO_ROOT}/src/vendored/zc_pe_verifier.c"
     "${ZL_REPO_ROOT}/src/vendored/zc_x86.c"
+    "${ZL_REPO_ROOT}/src/vendored/zl_luxor_synth.c"
     "${ZL_COMPAT_ROOT}/common/zc_vfs.c"
     "${ZL_COMPAT_ROOT}/common/zc_curv.c"
     "${ZL_COMPAT_ROOT}/common/zc_ico_extract.c"

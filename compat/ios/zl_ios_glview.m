@@ -20,7 +20,9 @@
 #include "zl_extras.h"
 #include "zl_featured.h"
 #include "zl_fs.h"
+#include "zl_luxor_synth.h"
 #include "zl_migrator.h"
+#include "zl_mo3_compress.h"
 #include "zl_mod_installer.h"
 #include "zl_repo_auth.h"
 #include "zl_ui_state.h"
@@ -32,6 +34,7 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -43,7 +46,10 @@ typedef NS_ENUM(NSInteger, ZlIosPickerMode) {
     ZL_PICK_NONE = 0,
     ZL_PICK_ZUMA_DIR = 1,
     ZL_PICK_MOD_UNIFIED = 2,
-    ZL_PICK_ZC_FILE = 3
+    ZL_PICK_ZC_FILE = 3,
+    ZL_PICK_LUXOR_DIR = 4,
+    ZL_PICK_LUXOR_MJZ = 5,
+    ZL_PICK_ZULUXER_FILE = 6
 };
 
 @interface ZlRedirectDelegate : NSObject <NSURLSessionTaskDelegate>
@@ -99,8 +105,10 @@ typedef enum {
     WORK_NONE = 0,
     WORK_SETUP_SEPARATE,
     WORK_INSTALL_ZC,
+    WORK_INSTALL_ZULUXER,
     WORK_UPD_ZC,
-    WORK_INSTALL_FEATURED
+    WORK_INSTALL_FEATURED,
+    WORK_COMPRESS_MO3
 } ZlIosWorkKind;
 
 typedef struct {
@@ -110,6 +118,7 @@ typedef struct {
     ZlRepoAuth auth_copy;
     ZlUpdateCheckResult upd_copy;
     ZlFeaturedEntry feat_entry;
+    char compress_mod_name[256];
 } ZlIosWorkerArgs;
 
 typedef struct {
@@ -151,6 +160,48 @@ static void ios_sfx_set_pan(int v, float pan, void *ud) { (void)ud; zc_audio_sfx
 static void ios_sfx_set_freq(int v, int hz, void *ud) { (void)ud; zc_audio_sfx_set_freq(v, hz); }
 static void ios_sfx_release(int v, void *ud) { (void)ud; zc_audio_sfx_release_voice(v); }
 static int  ios_sfx_is_playing(int v, void *ud) { (void)ud; return zc_audio_sfx_is_playing(v); }
+
+static int ios_save_file_dialog(const char *suggested_name, const char *title,
+                                const char *def_ext, char *out_path, size_t out_cap, void *ud) {
+    (void)title; (void)ud;
+    if (!out_path || out_cap == 0) return 0;
+    @autoreleasepool {
+        NSString *raw = (suggested_name && suggested_name[0]) ? [NSString stringWithUTF8String:suggested_name] : @"trophy_card.jpg";
+        NSString *base = [raw lastPathComponent];
+        if (!base || base.length == 0) base = @"trophy_card.jpg";
+        NSString *ext = (def_ext && def_ext[0]) ? [NSString stringWithUTF8String:def_ext] : @"";
+        if (([ext caseInsensitiveCompare:@"jpg"] == NSOrderedSame || [ext caseInsensitiveCompare:@"jpeg"] == NSOrderedSame) &&
+            ![[base lowercaseString] hasSuffix:@".jpg"] && ![[base lowercaseString] hasSuffix:@".jpeg"]) {
+            base = [base stringByAppendingString:@".jpg"];
+        }
+        NSString *expDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"zc_export"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:expDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *dst = [expDir stringByAppendingPathComponent:base];
+        const char *u = [dst UTF8String];
+        if (!u || !u[0]) return 0;
+        snprintf(out_path, out_cap, "%s", u);
+        return 1;
+    }
+}
+
+static void ios_save_file_committed(const char *staged_path, void *ud) {
+    (void)ud;
+    if (!staged_path || !staged_path[0]) return;
+    NSString *pathStr = [NSString stringWithUTF8String:staged_path];
+    if (!pathStr.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *vc = g_active_view ? [g_active_view valueForKey:@"hostVC"] : nil;
+        if (!vc) return;
+        NSURL *fileURL = [NSURL fileURLWithPath:pathStr];
+        if (@available(iOS 14.0, *)) {
+            UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[fileURL] asCopy:YES];
+            [vc presentViewController:picker animated:YES completion:nil];
+        } else {
+            UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[fileURL] applicationActivities:nil];
+            [vc presentViewController:avc animated:YES completion:nil];
+        }
+    });
+}
 
 static void ios_present_cb(void *ud) {
     (void)ud;
@@ -206,7 +257,7 @@ static bool ios_req_mem(
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:nsurl
                                                            cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                        timeoutInterval:20.0];
-        [req setValue:@"ZuLauncher/0.2.1" forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"ZuLauncher/0.2.2" forHTTPHeaderField:@"User-Agent"];
         if (accept_hdr && accept_hdr[0]) {
             apply_header_line(req, accept_hdr, @"Accept");
         } else {
@@ -278,7 +329,7 @@ static bool ios_dl_file(
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:nsurl
                                                            cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                        timeoutInterval:20.0];
-        [req setValue:@"ZuLauncher/0.2.1" forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"ZuLauncher/0.2.2" forHTTPHeaderField:@"User-Agent"];
         apply_header_line(req, accept_hdr, @"Accept");
         apply_header_line(req, auth_hdr, @"Authorization");
 
@@ -344,11 +395,20 @@ static bool ios_run_zc_patcher(const char *pkg_or_exe_path, const char *assets_d
     memset(&p, 0, sizeof(p));
     p.target_dir = stage_dir;
     p.assets_root_dir = assets_dir;
-    p.is_lite = opts->is_lite;
-    p.full_game_mode = opts->full_game;
-    p.official_spheres = opts->official_spheres;
-    p.width = (opts->target_w > 0) ? opts->target_w : 1200;
-    p.height = (opts->target_h > 0) ? opts->target_h : 675;
+    p.is_zuluxer = opts->is_zuluxer;
+    if (opts->is_zuluxer) {
+        p.is_lite = false;
+        p.full_game_mode = false;
+        p.official_spheres = true;
+        p.width = 640;
+        p.height = 480;
+    } else {
+        p.is_lite = opts->is_lite;
+        p.full_game_mode = opts->full_game;
+        p.official_spheres = opts->official_spheres;
+        p.width = (opts->target_w > 0) ? opts->target_w : 1200;
+        p.height = (opts->target_h > 0) ? opts->target_h : 675;
+    }
     p.comp_checked = NULL;
     p.logger = ios_patcher_log_bridge;
 
@@ -357,6 +417,10 @@ static bool ios_run_zc_patcher(const char *pkg_or_exe_path, const char *assets_d
     bool ok = zc_android_patch_game(&p, &res);
     if (!ok && res.message[0]) {
         ios_log_cb(res.message, NULL);
+    }
+    if (ok && opts->is_zuluxer) {
+        ok = zl_luxor_synth_apply(stage_dir, opts->luxor_path, ios_patcher_log_bridge);
+        if (!ok) ios_log_cb("[ERROR] Luxor asset synthesis failed (data.mjz).", NULL);
     }
     return ok;
 }
@@ -454,8 +518,21 @@ static void *worker_thread_main(void *arg) {
         ok = zl_install_zucompleluxe(wa->game_root, &wa->zc_opts, &hooks, ios_log_cb, NULL);
     } else if (wa->kind == WORK_UPD_ZC) {
         ok = zl_apply_zucompleluxe_update(wa->game_root, &wa->upd_copy, &wa->auth_copy, &hooks, ios_log_cb, NULL);
+    } else if (wa->kind == WORK_INSTALL_ZULUXER) {
+        ok = zl_install_zuluxer(wa->game_root, &wa->zc_opts, &hooks, ios_log_cb, NULL);
     } else if (wa->kind == WORK_INSTALL_FEATURED) {
         ok = zl_featured_install_entry(wa->game_root, &wa->feat_entry, &wa->auth_copy, &s_ios_http, &hooks, ios_log_cb, NULL);
+    } else if (wa->kind == WORK_COMPRESS_MO3) {
+        char mod_dir[ZL_PATH_MAX], mo3_p[ZL_PATH_MAX];
+        snprintf(mod_dir, sizeof(mod_dir), "%s/%s/%s", wa->game_root, ZL_MODS_REL, wa->compress_mod_name);
+        if (!zl_resolve_ci_file(mod_dir, "music/zuma.mo3", mo3_p, sizeof(mo3_p))) {
+            ios_log_cb("[INFO] No music/zuma.mo3 found in this mod.", NULL);
+            ok = false;
+        } else {
+            ZlMo3CompressStats cs;
+            memset(&cs, 0, sizeof(cs));
+            ok = zl_mo3_compress_file_in_place(mo3_p, &cs, ios_log_cb, NULL);
+        }
     }
 
     pthread_mutex_lock(&s_ui_mtx);
@@ -465,8 +542,12 @@ static void *worker_thread_main(void *arg) {
         zl_ui_push_log(&s_ui, ok ? "[DONE] Separated into extras/ cleanly!" : "[FAIL] Separation failed.");
     } else if (wa->kind == WORK_INSTALL_ZC || wa->kind == WORK_UPD_ZC) {
         zl_ui_push_log(&s_ui, ok ? "[DONE] ZuCompleluxe ready in extras/!" : "[FAIL] ZuCompleluxe operation failed.");
+    } else if (wa->kind == WORK_INSTALL_ZULUXER) {
+        zl_ui_push_log(&s_ui, ok ? "[DONE] ZuLuxer installed into extras/!" : "[FAIL] ZuLuxer installation failed.");
     } else if (wa->kind == WORK_INSTALL_FEATURED) {
         zl_ui_push_log(&s_ui, ok ? "[DONE] Partnered package installed into extras/." : "[FAIL] Partnered package install failed.");
+    } else if (wa->kind == WORK_COMPRESS_MO3) {
+        zl_ui_push_log(&s_ui, ok ? "[DONE] Music compression finished." : "[INFO] Music compression skipped.");
     }
     s_worker_active = false;
     s_dirty = true;
@@ -482,7 +563,10 @@ static void start_worker_locked(ZlIosWorkKind kind, const char *title) {
     if (!wa) return;
     wa->kind = kind;
     snprintf(wa->game_root, sizeof(wa->game_root), "%s", s_ui.game_root);
-    wa->zc_opts = s_ui.zc_opts;
+    wa->zc_opts = (kind == WORK_INSTALL_ZULUXER) ? s_ui.zlx_opts : s_ui.zc_opts;
+    if (kind == WORK_INSTALL_ZULUXER) wa->zc_opts.is_zuluxer = true;
+    snprintf(wa->compress_mod_name, sizeof(wa->compress_mod_name), "%s",
+             s_ui.compress_mod_name[0] ? s_ui.compress_mod_name : s_ui.cfg.selected_mod);
     wa->auth_copy = s_ui.auth;
     wa->upd_copy = s_ui.updates;
     if (s_ui.selected_featured_idx >= 0 && s_ui.selected_featured_idx < s_ui.featured.count) {
@@ -555,6 +639,8 @@ static void *ios_emu_main(void *arg) {
         acb.on_sfx_release = ios_sfx_release;
         acb.on_sfx_is_playing = ios_sfx_is_playing;
         zc_native_runner_set_audio_callbacks(&g_runner, &acb);
+        ZcNativeSaveDialogCallbacks scb = { ios_save_file_dialog, ios_save_file_committed, NULL };
+        zc_native_runner_set_save_dialog_callbacks(&g_runner, &scb);
     }
     pthread_mutex_unlock(&g_runner_mtx);
 
@@ -602,7 +688,7 @@ static void ios_present_picker(ZlIosPickerMode mode) {
         UIViewController *vc = g_active_view ? [g_active_view valueForKey:@"hostVC"] : nil;
         if (!vc) return;
         UIDocumentPickerViewController *picker = nil;
-        if (mode == ZL_PICK_ZUMA_DIR) {
+        if (mode == ZL_PICK_ZUMA_DIR || mode == ZL_PICK_LUXOR_DIR) {
             if (@available(iOS 14.0, *)) {
                 picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
             } else {
@@ -668,6 +754,22 @@ static void dispatch_pending_action_locked(void) {
         case ZL_ACTION_PICK_ZC_LOCAL_FILE:
             ios_present_picker(ZL_PICK_ZC_FILE);
             break;
+        case ZL_ACTION_PICK_LUXOR_DIR:
+            ios_present_picker(ZL_PICK_LUXOR_DIR);
+            break;
+        case ZL_ACTION_PICK_LUXOR_MJZ:
+            ios_present_picker(ZL_PICK_LUXOR_MJZ);
+            break;
+        case ZL_ACTION_PICK_ZULUXER_LOCAL_FILE:
+            ios_present_picker(ZL_PICK_ZULUXER_FILE);
+            break;
+        case ZL_ACTION_RUN_ZULUXER_INSTALL:
+            s_ui.zlx_opts.is_zuluxer = true;
+            start_worker_locked(WORK_INSTALL_ZULUXER, "Installing ZuLuxer...");
+            break;
+        case ZL_ACTION_COMPRESS_MOD_MO3:
+            start_worker_locked(WORK_COMPRESS_MO3, "Compressing music (.mo3)...");
+            break;
         case ZL_ACTION_SETUP_SEPARATE:
             start_worker_locked(WORK_SETUP_SEPARATE, "Separating into extras/...");
             break;
@@ -678,8 +780,13 @@ static void dispatch_pending_action_locked(void) {
         case ZL_ACTION_APPLY_ALL_UPDATES:
             start_worker_locked(WORK_UPD_ZC, "Updating ZuCompleluxe...");
             break;
-        case ZL_ACTION_APPLY_LAUNCHER_UPDATE:
         case ZL_ACTION_DOWNLOAD_ZUPATHER:
+        case ZL_ACTION_LAUNCH_ZUPATHER:
+            zl_ui_push_log(&s_ui, "[INFO] ZuPather is not available on Android/iOS. Requires Windows, Linux, or macOS.");
+            s_ui.modal = ZL_MODAL_ZUPATHER;
+            s_dirty = true;
+            break;
+        case ZL_ACTION_APPLY_LAUNCHER_UPDATE:
         case ZL_ACTION_OPEN_URL:
             if (s_ui.pending_url[0]) {
                 ios_open_url(s_ui.pending_url);
@@ -799,7 +906,7 @@ static GLuint compile_gl_shader(GLenum type, const char *src) {
     return s;
 }
 
-@interface ZlIosGLView ()
+@interface ZlIosGLView () <UIKeyInput>
 @property (nonatomic, strong) EAGLContext *glCtx;
 @property (nonatomic, strong) CADisplayLink *displayLink;
 @property (nonatomic, assign) GLuint fbo;
@@ -811,6 +918,17 @@ static GLuint compile_gl_shader(GLenum type, const char *src) {
 @property (nonatomic, weak) UIViewController *hostVC;
 @property (nonatomic, strong) UIButton *exitBtn;
 @property (nonatomic, strong) UIButton *swapBtn;
+@property (nonatomic, assign) BOOL oneFingerDown;
+@property (nonatomic, assign) BOOL twoFingerActive;
+@property (nonatomic, assign) BOOL twoFingerMoved;
+@property (nonatomic, assign) float twoFingerStartY;
+@property (nonatomic, assign) float twoFingerLastY;
+@property (nonatomic, assign) float twoFingerScrollAccum;
+@property (nonatomic, assign) float twoFingerMidLx;
+@property (nonatomic, assign) float twoFingerMidLy;
+@property (nonatomic, assign) int32_t twoFingerGx;
+@property (nonatomic, assign) int32_t twoFingerGy;
+@property (nonatomic, assign) BOOL lastTextInputActive;
 @end
 
 @implementation ZlIosGLView
@@ -996,6 +1114,29 @@ static GLuint compile_gl_shader(GLenum type, const char *src) {
             s_dirty = true;
             pthread_mutex_unlock(&s_ui_mtx);
         }
+    } else if (mode == ZL_PICK_LUXOR_DIR || mode == ZL_PICK_LUXOR_MJZ) {
+        if ([url startAccessingSecurityScopedResource]) {
+            [g_extra_scoped_urls addObject:url];
+        }
+        const char *path = [url.path UTF8String];
+        if (path && path[0]) {
+            pthread_mutex_lock(&s_ui_mtx);
+            snprintf(s_ui.zlx_opts.luxor_path, sizeof(s_ui.zlx_opts.luxor_path), "%s", path);
+            s_dirty = true;
+            pthread_mutex_unlock(&s_ui_mtx);
+        }
+    } else if (mode == ZL_PICK_ZULUXER_FILE) {
+        if ([url startAccessingSecurityScopedResource]) {
+            [g_extra_scoped_urls addObject:url];
+        }
+        const char *path = [url.path UTF8String];
+        if (path && path[0]) {
+            pthread_mutex_lock(&s_ui_mtx);
+            s_ui.zlx_opts.from_local_file = true;
+            snprintf(s_ui.zlx_opts.local_pkg_path, sizeof(s_ui.zlx_opts.local_pkg_path), "%s", path);
+            s_dirty = true;
+            pthread_mutex_unlock(&s_ui_mtx);
+        }
     }
 }
 
@@ -1105,7 +1246,17 @@ static GLuint compile_gl_shader(GLenum type, const char *src) {
             zc_clay_gles_end_frame();
             dispatch_pending_action_locked();
         }
+        BOOL textActive = (!g_in_game_mode &&
+                           (s_ui.modal == ZL_MODAL_RENAME_ITEM ||
+                            s_ui.modal == ZL_MODAL_GITHUB ||
+                            s_ui.modal == ZL_MODAL_GITLAB));
         pthread_mutex_unlock(&s_ui_mtx);
+        if (textActive && !_lastTextInputActive) {
+            [self becomeFirstResponder];
+        } else if (!textActive && _lastTextInputActive) {
+            [self resignFirstResponder];
+        }
+        _lastTextInputActive = textActive;
     }
     [self.glCtx presentRenderbuffer:GL_RENDERBUFFER];
 }
@@ -1127,21 +1278,152 @@ static GLuint compile_gl_shader(GLenum type, const char *src) {
     *gy = (int32_t)(ny * gh);
 }
 
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (event.allTouches.count >= 2 && g_in_game_mode) {
-        [self onTapSwapBall];
-        return;
+- (BOOL)canBecomeFirstResponder {
+    return YES;
+}
+
+- (BOOL)hasText {
+    return YES;
+}
+
+- (UITextAutocorrectionType)autocorrectionType {
+    return UITextAutocorrectionTypeNo;
+}
+
+- (UITextAutocapitalizationType)autocapitalizationType {
+    return UITextAutocapitalizationTypeNone;
+}
+
+- (void)insertText:(NSString *)text {
+    if (!text || g_in_game_mode) return;
+    const char *utf8 = [text UTF8String];
+    if (!utf8) return;
+    pthread_mutex_lock(&s_ui_mtx);
+    if ([text isEqualToString:@"\n"]) {
+        zl_ui_on_key(&s_ui, 13, false);
+    } else {
+        zl_ui_on_text_input(&s_ui, utf8);
     }
-    UITouch *t = [touches anyObject];
-    CGPoint pt = [t locationInView:self];
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+- (void)deleteBackward {
+    if (g_in_game_mode) return;
+    pthread_mutex_lock(&s_ui_mtx);
+    zl_ui_on_key(&s_ui, 8, false);
+    s_dirty = true;
+    pthread_mutex_unlock(&s_ui_mtx);
+}
+
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    if (@available(iOS 13.4, *)) {
+        BOOL handled = NO;
+        for (UIPress *p in presses) {
+            UIKey *k = p.key;
+            if (!k) continue;
+            if (!g_in_game_mode) {
+                pthread_mutex_lock(&s_ui_mtx);
+                if (k.keyCode == UIKeyboardHIDUsageKeyboardDeleteOrBackspace) {
+                    zl_ui_on_key(&s_ui, 8, false); handled = YES; s_dirty = true;
+                } else if (k.keyCode == UIKeyboardHIDUsageKeyboardReturnOrEnter ||
+                           k.keyCode == UIKeyboardHIDUsageKeypadEnter) {
+                    zl_ui_on_key(&s_ui, 13, false); handled = YES; s_dirty = true;
+                } else if (k.keyCode == UIKeyboardHIDUsageKeyboardEscape) {
+                    zl_ui_on_key(&s_ui, 27, false); handled = YES; s_dirty = true;
+                } else if (k.keyCode == UIKeyboardHIDUsageKeyboardUpArrow) {
+                    zl_ui_handle_scroll_ex(&s_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(),
+                                           zc_clay_gles_logical_w() * 0.5f, 0.0f, 1.5f, false);
+                    handled = YES; s_dirty = true;
+                } else if (k.keyCode == UIKeyboardHIDUsageKeyboardDownArrow) {
+                    zl_ui_handle_scroll_ex(&s_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(),
+                                           zc_clay_gles_logical_w() * 0.5f, 0.0f, -1.5f, false);
+                    handled = YES; s_dirty = true;
+                } else if ((k.modifierFlags & UIKeyModifierCommand) &&
+                           [[k.charactersIgnoringModifiers lowercaseString] isEqualToString:@"v"]) {
+                    zl_ui_on_key(&s_ui, 'V', true); handled = YES; s_dirty = true;
+                } else if (!(k.modifierFlags & (UIKeyModifierCommand | UIKeyModifierControl | UIKeyModifierAlternate)) &&
+                           (s_ui.modal == ZL_MODAL_RENAME_ITEM || s_ui.modal == ZL_MODAL_GITHUB || s_ui.modal == ZL_MODAL_GITLAB) &&
+                           k.characters.length == 1) {
+                    unichar ch = [k.characters characterAtIndex:0];
+                    if (ch >= 0x20 && ch <= 0x7E) {
+                        char buf[2] = { (char)ch, '\0' };
+                        zl_ui_on_text_input(&s_ui, buf);
+                        handled = YES; s_dirty = true;
+                    }
+                }
+                pthread_mutex_unlock(&s_ui_mtx);
+            }
+        }
+        if (handled) return;
+    }
+    [super pressesBegan:presses withEvent:event];
+}
+
+- (void)computeActiveTouchesMidpoint:(UIEvent *)event outPoint:(CGPoint *)outPt outCount:(NSInteger *)outCount {
+    float sx = 0.0f, sy = 0.0f;
+    NSInteger n = 0;
+    for (UITouch *ut in event.allTouches) {
+        if (ut.phase == UITouchPhaseEnded || ut.phase == UITouchPhaseCancelled) continue;
+        CGPoint p = [ut locationInView:self];
+        sx += (float)p.x;
+        sy += (float)p.y;
+        n++;
+    }
+    if (outCount) *outCount = n;
+    if (outPt) *outPt = (n > 0) ? CGPointMake(sx / (float)n, sy / (float)n) : CGPointZero;
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    CGPoint mid; NSInteger activeCount = 0;
+    [self computeActiveTouchesMidpoint:event outPoint:&mid outCount:&activeCount];
     if (g_in_game_mode) {
+        if (activeCount >= 2) {
+            if (_oneFingerDown) {
+                zc_native_runner_push_mouse(&g_runner, _twoFingerGx, _twoFingerGy, 0x0202u /* WM_LBUTTONUP */, 0u);
+                _oneFingerDown = NO;
+            }
+            int32_t gx, gy;
+            [self mapTouchPoint:mid toGuestX:&gx y:&gy];
+            _twoFingerActive = YES;
+            _twoFingerMoved = NO;
+            _twoFingerStartY = (float)mid.y;
+            _twoFingerLastY = (float)mid.y;
+            _twoFingerScrollAccum = 0.0f;
+            _twoFingerGx = gx;
+            _twoFingerGy = gy;
+            return;
+        }
+        UITouch *t = [touches anyObject];
+        CGPoint pt = [t locationInView:self];
         int32_t gx, gy;
         [self mapTouchPoint:pt toGuestX:&gx y:&gy];
+        _oneFingerDown = YES;
+        _twoFingerGx = gx;
+        _twoFingerGy = gy;
         zc_native_runner_push_mouse(&g_runner, gx, gy, 0x0200u /* WM_MOUSEMOVE */, 0u);
         zc_native_runner_push_mouse(&g_runner, gx, gy, 0x0201u /* WM_LBUTTONDOWN */, 1u);
     } else {
         float sc = zc_clay_gles_ui_scale();
         if (sc < 0.5f) sc = 1.0f;
+        if (activeCount >= 2) {
+            float mlx = (float)(mid.x * self.contentScaleFactor) / sc;
+            float mly = (float)(mid.y * self.contentScaleFactor) / sc;
+            pthread_mutex_lock(&s_ui_mtx);
+            s_ptr_down = false;
+            s_clicked_pending = false;
+            zl_ui_handle_pointer_up(&s_ui);
+            pthread_mutex_unlock(&s_ui_mtx);
+            _twoFingerActive = YES;
+            _twoFingerMoved = NO;
+            _twoFingerStartY = (float)mid.y;
+            _twoFingerLastY = (float)mid.y;
+            _twoFingerMidLx = mlx;
+            _twoFingerMidLy = mly;
+            return;
+        }
+        UITouch *t = [touches anyObject];
+        CGPoint pt = [t locationInView:self];
         float lx = (float)(pt.x * self.contentScaleFactor) / sc;
         float ly = (float)(pt.y * self.contentScaleFactor) / sc;
         pthread_mutex_lock(&s_ui_mtx);
@@ -1151,20 +1433,67 @@ static GLuint compile_gl_shader(GLenum type, const char *src) {
         s_clicked_pending = !zl_ui_handle_pointer_down(&s_ui, lx, ly);
         s_dirty = true;
         pthread_mutex_unlock(&s_ui_mtx);
+        if (_lastTextInputActive) [self becomeFirstResponder];
     }
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
-    UITouch *t = [touches anyObject];
-    CGPoint pt = [t locationInView:self];
     if (g_in_game_mode) {
+        if (_twoFingerActive) {
+            CGPoint mid; NSInteger activeCount = 0;
+            [self computeActiveTouchesMidpoint:event outPoint:&mid outCount:&activeCount];
+            if (activeCount >= 2) {
+                float dy = (float)mid.y - _twoFingerLastY;
+                _twoFingerLastY = (float)mid.y;
+                if (fabsf((float)mid.y - _twoFingerStartY) > 16.0f) {
+                    _twoFingerMoved = YES;
+                }
+                if (_twoFingerMoved && dy != 0.0f) {
+                    _twoFingerScrollAccum += dy * (120.0f / 24.0f);
+                    int32_t wheelDelta = (int32_t)_twoFingerScrollAccum;
+                    if (abs(wheelDelta) >= 8) {
+                        _twoFingerScrollAccum -= (float)wheelDelta;
+                        if (wheelDelta > 32767) wheelDelta = 32767;
+                        if (wheelDelta < -32768) wheelDelta = -32768;
+                        uint32_t wp = ((uint32_t)(uint16_t)(int16_t)wheelDelta) << 16;
+                        zc_native_runner_push_mouse(&g_runner, _twoFingerGx, _twoFingerGy, 0x020Au /* WM_MOUSEWHEEL */, wp);
+                    }
+                }
+            }
+            return;
+        }
+        UITouch *t = [touches anyObject];
+        CGPoint pt = [t locationInView:self];
         int32_t gx, gy;
         [self mapTouchPoint:pt toGuestX:&gx y:&gy];
+        _twoFingerGx = gx;
+        _twoFingerGy = gy;
         zc_native_runner_push_mouse(&g_runner, gx, gy, 0x0200u /* WM_MOUSEMOVE */, 1u);
     } else {
         float sc = zc_clay_gles_ui_scale();
         if (sc < 0.5f) sc = 1.0f;
+        if (_twoFingerActive) {
+            CGPoint mid; NSInteger activeCount = 0;
+            [self computeActiveTouchesMidpoint:event outPoint:&mid outCount:&activeCount];
+            if (activeCount >= 2) {
+                float dy = (float)mid.y - _twoFingerLastY;
+                _twoFingerLastY = (float)mid.y;
+                if (fabsf((float)mid.y - _twoFingerStartY) > 16.0f) {
+                    _twoFingerMoved = YES;
+                }
+                if (_twoFingerMoved && dy != 0.0f) {
+                    float mlx = (float)(mid.x * self.contentScaleFactor) / sc;
+                    float dls = (dy * (float)self.contentScaleFactor / sc) * 0.05f;
+                    pthread_mutex_lock(&s_ui_mtx);
+                    zl_ui_handle_scroll_ex(&s_ui, zc_clay_gles_logical_w(), zc_clay_gles_logical_h(), mlx, 0.0f, dls, false);
+                    s_dirty = true;
+                    pthread_mutex_unlock(&s_ui_mtx);
+                }
+            }
+            return;
+        }
+        UITouch *t = [touches anyObject];
+        CGPoint pt = [t locationInView:self];
         CGPoint prev = [t previousLocationInView:self];
         float lx = (float)(pt.x * self.contentScaleFactor) / sc;
         float ly = (float)(pt.y * self.contentScaleFactor) / sc;
@@ -1186,14 +1515,44 @@ static GLuint compile_gl_shader(GLenum type, const char *src) {
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
-    UITouch *t = [touches anyObject];
-    CGPoint pt = [t locationInView:self];
+    CGPoint mid; NSInteger activeCount = 0;
+    [self computeActiveTouchesMidpoint:event outPoint:&mid outCount:&activeCount];
     if (g_in_game_mode) {
-        int32_t gx, gy;
-        [self mapTouchPoint:pt toGuestX:&gx y:&gy];
-        zc_native_runner_push_mouse(&g_runner, gx, gy, 0x0202u /* WM_LBUTTONUP */, 0u);
+        if (_twoFingerActive) {
+            if (activeCount == 0) {
+                if (!_twoFingerMoved) {
+                    zc_native_runner_push_mouse(&g_runner, _twoFingerGx, _twoFingerGy, 0x0204u /* WM_RBUTTONDOWN */, 2u);
+                    zc_native_runner_push_mouse(&g_runner, _twoFingerGx, _twoFingerGy, 0x0205u /* WM_RBUTTONUP */, 0u);
+                }
+                _twoFingerActive = NO;
+                _twoFingerMoved = NO;
+            }
+            return;
+        }
+        if (_oneFingerDown) {
+            UITouch *t = [touches anyObject];
+            CGPoint pt = [t locationInView:self];
+            int32_t gx, gy;
+            [self mapTouchPoint:pt toGuestX:&gx y:&gy];
+            zc_native_runner_push_mouse(&g_runner, gx, gy, 0x0202u /* WM_LBUTTONUP */, 0u);
+            _oneFingerDown = NO;
+        }
     } else {
+        if (_twoFingerActive) {
+            if (activeCount == 0) {
+                if (!_twoFingerMoved) {
+                    pthread_mutex_lock(&s_ui_mtx);
+                    zl_ui_handle_right_click(&s_ui, _twoFingerMidLx, _twoFingerMidLy);
+                    s_dirty = true;
+                    pthread_mutex_unlock(&s_ui_mtx);
+                }
+                _twoFingerActive = NO;
+                _twoFingerMoved = NO;
+            }
+            return;
+        }
+        UITouch *t = [touches anyObject];
+        CGPoint pt = [t locationInView:self];
         float sc = zc_clay_gles_ui_scale();
         if (sc < 0.5f) sc = 1.0f;
         pthread_mutex_lock(&s_ui_mtx);
@@ -1209,9 +1568,19 @@ static GLuint compile_gl_shader(GLenum type, const char *src) {
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
     (void)touches;
-    if (!g_in_game_mode) {
+    if (g_in_game_mode) {
+        if (_oneFingerDown) {
+            zc_native_runner_push_mouse(&g_runner, _twoFingerGx, _twoFingerGy, 0x0202u /* WM_LBUTTONUP */, 0u);
+            _oneFingerDown = NO;
+        }
+        _twoFingerActive = NO;
+        _twoFingerMoved = NO;
+    } else {
+        _twoFingerActive = NO;
+        _twoFingerMoved = NO;
         pthread_mutex_lock(&s_ui_mtx);
         s_ptr_down = false;
+        s_clicked_pending = false;
         zl_ui_handle_pointer_up(&s_ui);
         s_dirty = true;
         pthread_mutex_unlock(&s_ui_mtx);

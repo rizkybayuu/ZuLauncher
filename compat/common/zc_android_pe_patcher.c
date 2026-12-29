@@ -1724,10 +1724,32 @@ bool zc_android_patch_game(const zc_android_patch_opts_t *opts, zc_android_patch
     zc_bak_ctx_init(&bak_ctx, opts->target_dir, bak_dir);
 
     logger("[ASSETS] Backing up original assets and deploying XML definitions & visual configuration...");
-    bool legacy_alg_patch_only = (!opts->full_game_mode && !opts->official_spheres);
+    bool legacy_alg_patch_only = (!opts->is_zuluxer && !opts->full_game_mode && !opts->official_spheres);
     bool allow_customres = (target_w != 640 || target_h != 480) && !legacy_alg_patch_only;
 
     if (opts->assets_root_dir && opts->assets_root_dir[0]) {
+        if (opts->is_zuluxer) {
+            static const char *const k_zlx_subdirs[4] = { "fonts", "images", "levels", "properties" };
+            int copied = 0;
+            bool copy_err = false;
+            for (int si = 0; si < 4; ++si) {
+                char src_sub[ZC_PATH_MAX];
+                snprintf(src_sub, sizeof(src_sub), "%s/%s", opts->assets_root_dir, k_zlx_subdirs[si]);
+                if (stat(src_sub, &fst) == 0 && S_ISDIR(fst.st_mode)) {
+                    if (!copy_dir_recursive_tracked(&bak_ctx, opts->assets_root_dir, k_zlx_subdirs[si], &copied, &copy_err) || copy_err) {
+                        zc_bak_ctx_free(&bak_ctx);
+                        const char *err = "Failed to back up original assets or deploy ZuLuxer game assets.";
+                        if (out_result) snprintf(out_result->message, sizeof(out_result->message), "%s", err);
+                        logger("[ERROR] ZuLuxer asset backup/deploy failed.");
+                        return false;
+                    }
+                }
+            }
+            if (copied > 0) {
+                snprintf(log_buf, sizeof(log_buf), "  [OK] Deployed %d ZuLuxer asset file(s).", copied);
+                logger(log_buf);
+            }
+        }
         char src_patch_only[ZC_PATH_MAX];
         snprintf(src_patch_only, sizeof(src_patch_only), "%s/patch-only", opts->assets_root_dir);
         if (stat(src_patch_only, &fst) == 0 && S_ISDIR(fst.st_mode)) {
@@ -1844,14 +1866,18 @@ bool zc_android_patch_game(const zc_android_patch_opts_t *opts, zc_android_patch
     }
 
     if (!opts->full_game_mode) {
-        char dummy_res[ZC_PATH_MAX];
-        if (!prepare_deploy_target_path(&bak_ctx, "properties/layout.xml", dummy_res, sizeof(dummy_res))) {
-            zc_bak_ctx_free(&bak_ctx);
-            if (out_result) snprintf(out_result->message, sizeof(out_result->message), "Failed to back up properties/layout.xml.");
-            return false;
-        }
-        if (!zc_android_generate_populated_layout_xml(opts->target_dir, target_exe_path, target_w, target_h, logger)) {
-            generate_layout_xml_file(opts->target_dir, target_w, target_h, logger);
+        if (opts->is_zuluxer && target_w == 640 && target_h == 480) {
+            logger("  [OK] Preserved ZuLuxer 640x480 properties/layout.xml (Luxor HUD coordinates).");
+        } else {
+            char dummy_res[ZC_PATH_MAX];
+            if (!prepare_deploy_target_path(&bak_ctx, "properties/layout.xml", dummy_res, sizeof(dummy_res))) {
+                zc_bak_ctx_free(&bak_ctx);
+                if (out_result) snprintf(out_result->message, sizeof(out_result->message), "Failed to back up properties/layout.xml.");
+                return false;
+            }
+            if (!zc_android_generate_populated_layout_xml(opts->target_dir, target_exe_path, target_w, target_h, logger)) {
+                generate_layout_xml_file(opts->target_dir, target_w, target_h, logger);
+            }
         }
     } else {
         logger("  [OK] Preserved Full-Game properties/layout.xml (fixed hardcoded Full-Game layout).");
@@ -1879,6 +1905,7 @@ bool zc_android_patch_game(const zc_android_patch_opts_t *opts, zc_android_patch
         { "zumacustompath.dll",  false, 142 },
         { "zumacolorramp.dll",   false, 143 },
         { "zumaachievement.dll", false, 144 },
+        { "zumaluxorport.dll",   false, -1  },
         { "zumaextraadv.dll",    false, -1  },
         { "zumawebploader.dll",  true,  10  },
         { "zumawebpplayer.dll",  true,  11  },

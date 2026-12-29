@@ -3,24 +3,30 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-VERSION="v0.2.1"
+VERSION="v0.2.2"
 ARCH_MODE="$(uname -m)"
 MAKE_ARCHIVE=1
+MACOS_MIN_OVERRIDE=""
 
-for arg in "$@"; do
+while [ $# -gt 0 ]; do
+    arg="$1"
     case "$arg" in
         --arm64) ARCH_MODE="arm64" ;;
         --x86_64) ARCH_MODE="x86_64" ;;
         --universal) ARCH_MODE="arm64;x86_64" ;;
         --no-archive) MAKE_ARCHIVE=0 ;;
+        --minos) shift; MACOS_MIN_OVERRIDE="${1:-}" ;;
         *) echo "Unknown arg: $arg" >&2; exit 2 ;;
     esac
+    shift
 done
 
-if [ "$ARCH_MODE" = "arm64" ]; then
+if [ -n "$MACOS_MIN_OVERRIDE" ]; then
+    MACOS_MIN_VER="$MACOS_MIN_OVERRIDE"
+elif [ "$ARCH_MODE" = "arm64" ]; then
     MACOS_MIN_VER="11.0"
 else
-    MACOS_MIN_VER="10.14"
+    MACOS_MIN_VER="10.9"
 fi
 
 BUILD_DIR="$SCRIPT_DIR/build/cmake"
@@ -143,6 +149,11 @@ done
 # Homebrew's sdl2 package is now sdl2-compat, which dlopen()s libSDL3.0.dylib inside dllinit().
 # otool -L does not list dlopen() targets, so bundle libSDL3.0.dylib explicitly next to libSDL2.
 if [ -f "$FW_DIR/libSDL2-2.0.0.dylib" ] && strings "$FW_DIR/libSDL2-2.0.0.dylib" 2>/dev/null | grep -q "libSDL3"; then
+    case "$MACOS_MIN_VER" in
+        10.9*|10.10*|10.11*|10.12*)
+            echo "[WARN] sdl2-compat/SDL3 requires macOS 10.13+/11.0; for true macOS $MACOS_MIN_VER Intel bundles, supply classic SDL2 (2.30.x) via ZC_MACOS_DEPS_DIR." >&2
+            ;;
+    esac
     SDL3_PREFIX=""
     if command -v brew >/dev/null 2>&1; then
         SDL3_PREFIX="$(brew --prefix sdl3 2>/dev/null || true)"

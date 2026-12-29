@@ -42,8 +42,8 @@ jobs:
             -DCMAKE_C_FLAGS="-O2 -I/tmp/gifdeps/include -I${SYSROOT}/include" \
             -DCMAKE_EXE_LINKER_FLAGS="-L/tmp/gifdeps/lib -L${SYSROOT}/lib"
           cmake --build .ci_build_win32 --parallel
-          test -f builds_v0.2.1/ZuLauncher.exe
-          python3 - builds_v0.2.1/ZuLauncher.exe <<'PYEOF'
+          test -f builds_v0.2.2/ZuLauncher.exe
+          python3 - builds_v0.2.2/ZuLauncher.exe <<'PYEOF'
           import struct, sys
 
           ALLOWED = {
@@ -102,7 +102,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ZuLauncher-MinGW-x86
-          path: builds_v0.2.1/ZuLauncher.exe
+          path: builds_v0.2.2/ZuLauncher.exe
 
   build-macos:
     name: macOS - Cocoa/OpenGL App Bundle (arm64)

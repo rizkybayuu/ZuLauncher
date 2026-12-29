@@ -660,7 +660,7 @@ static void sync_local_pkg_autodetect(ZlUiState *st) {
             }
         }
     } else {
-        static const char *const full_cands[] = { "ZuCompleluxe.exe", "ZuCompleluxe-v0.9.1-windows-x86-32bit.zip", "ZuCompleluxe.apk" };
+        static const char *const full_cands[] = { "ZuCompleluxe.exe", "ZuCompleluxe-v0.9.2-windows-x86-32bit.zip", "ZuCompleluxe.apk" };
         for (size_t i = 0; i < 3; ++i) {
             zl_path_join(cand, sizeof(cand), dir, full_cands[i]);
             if (zl_file_exists(cand)) { snprintf(st->zc_opts.local_pkg_path, sizeof(st->zc_opts.local_pkg_path), "%s", cand); return; }
@@ -2238,20 +2238,30 @@ static void on_click_upd_zuluxer_open(Clay_ElementId id, Clay_PointerData pd, vo
 static void on_click_zp_dl(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id; ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy) {
+#ifdef ZL_MOBILE_UI
+        zl_ui_push_log(st, "[INFO] ZuPather is not available on Android/iOS. Requires Windows, Linux, or macOS.");
+        st->modal = ZL_MODAL_ZUPATHER;
+#else
         st->modal = ZL_MODAL_NONE;
         snprintf(st->busy_title, sizeof(st->busy_title), "Downloading ZuPather...");
         zl_ui_push_log(st, "[START] Downloading ZuPather...");
         st->pending_action = ZL_ACTION_DOWNLOAD_ZUPATHER;
+#endif
     }
 }
 static void on_click_zp_launch(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id; ZlUiState *st = (ZlUiState *)ud;
     if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && !st->busy && st->zupather.installed_locally) {
+#ifdef ZL_MOBILE_UI
+        zl_ui_push_log(st, "[INFO] ZuPather is not available on Android/iOS. Requires Windows, Linux, or macOS.");
+        st->modal = ZL_MODAL_ZUPATHER;
+#else
         st->open_menu = 0;
         st->ctx_menu_kind = 0;
         st->modal = ZL_MODAL_NONE;
         zl_ui_push_log(st, "[ZUPATHER] Launching ZuPather...");
         st->pending_action = ZL_ACTION_LAUNCH_ZUPATHER;
+#endif
     }
 }
 static void on_click_zp_rel(Clay_ElementId id, Clay_PointerData pd, void *ud) {
@@ -3234,6 +3244,23 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                         CLAY_TEXT(CLAY_STRING("ZuPather"), CLAY_TEXT_CONFIG({
                             .fontId = 1, .fontSize = 12, .textColor = c_col(pal->text_primary), .wrapMode = CLAY_TEXT_WRAP_NONE
                         }));
+#ifdef ZL_MOBILE_UI
+                        CLAY(CLAY_ID("ModSrcZPPill"), {
+                            .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(17) }, .padding = { 6, 6, 0, 0 }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
+                            .backgroundColor = c_col(dark ? 0x3A2E18FFu : 0xFCECC8FFu),
+                            .cornerRadius = CLAY_CORNER_RADIUS(3)
+                        }) {
+                            CLAY_TEXT(CLAY_STRING("Desktop Only"), CLAY_TEXT_CONFIG({
+                                .fontId = 1, .fontSize = 10, .textColor = c_col(pal->text_accent_amber), .wrapMode = CLAY_TEXT_WRAP_NONE
+                            }));
+                        }
+                    }
+                    CLAY_TEXT(CLAY_STRING("Not available on Android/iOS. Requires Windows, Linux, or macOS."),
+                              CLAY_TEXT_CONFIG({ .fontId = 0, .fontSize = 11, .lineHeight = 15, .textColor = c_col(pal->text_accent_amber) }));
+                }
+                build_zc_btn("BtnModSrcZP", 0, "Details...", ZL_BTN_NEUTRAL, true,
+                             112.0f, ZL_UI_MODAL_BTN_H, false, 11, pal, dark, on_click_open_zupather, st);
+#else
                         CLAY(CLAY_ID("ModSrcZPPill"), {
                             .layout = { .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(17) }, .padding = { 6, 6, 0, 0 }, .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER } },
                             .backgroundColor = c_col(zp_inst ? pill_ok_bg : pill_tl_bg),
@@ -3249,6 +3276,7 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
                 }
                 build_zc_btn("BtnModSrcZP", 0, zp_inst ? "Open / Launch..." : "Install...", ZL_BTN_NEUTRAL, true,
                              112.0f, ZL_UI_MODAL_BTN_H, false, 11, pal, dark, on_click_open_zupather, st);
+#endif
             }
         }
 
@@ -3749,13 +3777,9 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
 
             /* Secondary 2: ZuPather */
 #ifdef ZL_MOBILE_UI
-            snprintf(s_zp_pill, sizeof(s_zp_pill), "Desktop Tool");
-            zp_pill_bg = pill_blue_bg; zp_pill_fg = pill_blue_fg;
-            if (zp->release.has_release) {
-                snprintf(s_zp_sub, sizeof(s_zp_sub), "Path Editor (Windows/Linux) | Latest %.24s.", zp->release.tag);
-            } else {
-                snprintf(s_zp_sub, sizeof(s_zp_sub), "Path Editor (Windows/Linux) | view releases online.");
-            }
+            snprintf(s_zp_pill, sizeof(s_zp_pill), "Desktop Only");
+            zp_pill_bg = pill_amber_bg; zp_pill_fg = pill_amber_fg;
+            snprintf(s_zp_sub, sizeof(s_zp_sub), "Not available on Android/iOS. Requires Windows, Linux, or macOS.");
 #else
             if (zp->installed_locally) {
                 const char *zptag = zp->installed_tag[0] ? zp->installed_tag : "installed";
@@ -4060,6 +4084,31 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
             build_zc_btn("BtnUpdCls", 0, "Close", ZL_BTN_NEUTRAL, true, 72.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
         }
     } else if (st->modal == ZL_MODAL_ZUPATHER) {
+#ifdef ZL_MOBILE_UI
+        CLAY_TEXT(CLAY_STRING("ZuPather - Path Editor & Asset Composer"), CLAY_TEXT_CONFIG({
+            .fontId = 4, .fontSize = 15, .textColor = c_col(pal->text_accent_amber)
+        }));
+        CLAY(CLAY_ID("ZLZPCard"), {
+            .layout = { .layoutDirection = CLAY_TOP_TO_BOTTOM, .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 12, 12, 10, 10 }, .childGap = 6 },
+            .backgroundColor = c_col(dark ? 0x3A2E18FFu : 0xFCECC8FFu), .cornerRadius = CLAY_CORNER_RADIUS(6),
+            .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(pal->text_accent_amber) }
+        }) {
+            CLAY_TEXT(CLAY_STRING("ZuPather is Not Available on Android / iOS"), CLAY_TEXT_CONFIG({
+                .fontId = 1, .fontSize = 13,
+                .textColor = c_col(pal->text_accent_amber)
+            }));
+            CLAY_TEXT(CLAY_STRING("ZuPather is a desktop-only vector path editor & asset composer. To install and use ZuPather, please use ZuLauncher on Windows, Linux, or macOS."), CLAY_TEXT_CONFIG({
+                .fontId = 0, .fontSize = 11, .lineHeight = 16, .textColor = c_col(pal->text_primary)
+            }));
+        }
+        CLAY(CLAY_ID("ZLZPBtns"), {
+            .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(ZL_UI_MODAL_BTN_H) }, .childGap = 8, .childAlignment = { .y = CLAY_ALIGN_Y_CENTER } }
+        }) {
+            build_zc_btn("BtnZPRel", 0, "Releases", ZL_BTN_NEUTRAL, true, 88.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_zp_rel, st);
+            CLAY(CLAY_ID("ZLZPSp"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
+            build_zc_btn("BtnZPClose", 0, "Close", ZL_BTN_NEUTRAL, true, 70.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
+        }
+#else
         static char s_zp_hdr[160], s_zp_sub[320];
         if (st->zupather.checking) {
             snprintf(s_zp_hdr, sizeof(s_zp_hdr), "Checking latest ZuPather release...");
@@ -4111,6 +4160,7 @@ static void render_modal_contents(ZlUiState *st, float mw, const ZlThemePalette 
             CLAY(CLAY_ID("ZLZPSp"), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
             build_zc_btn("BtnZPClose", 0, "Close", ZL_BTN_NEUTRAL, true, 70.0f, ZL_UI_MODAL_BTN_H, false, 12, pal, dark, on_click_close_modal, st);
         }
+#endif
     } else if (st->modal == ZL_MODAL_PREFERENCES) {
         static const char *s_th_lbls[3] = { "Dark", "Light", "System Default" };
         static const char *s_up_lbls[3] = { "Off (Manual)", "Ask on Launch", "Automatic" };

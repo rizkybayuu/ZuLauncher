@@ -1,6 +1,6 @@
 # ZuLauncher iOS & iPadOS Native App (`compat/ios/`)
 
-Unified single-app iOS/iPadOS shell for **ZuLauncher v0.2** combining the Clay mod loader UI, native `NSURLSession` GitHub/GitLab updater & catalog client, `UIDocumentPickerViewController` folder/archive selection, in-process patcher, and Multi-Layer VFS native game runner (`ZcNativeRunner`).
+Unified single-app iOS/iPadOS shell for **ZuLauncher v0.2.1** combining the Clay mod loader UI, native `NSURLSession` GitHub/GitLab updater & catalog client, `UIDocumentPickerViewController` folder/archive selection, in-process patcher, and Multi-Layer VFS native game runner (`ZcNativeRunner`).
 
 ## Supported OS Range & Stack
 - **Architecture**: `arm64` (iPhone & iPad; `UIDeviceFamily` `[1, 2]`)
@@ -14,7 +14,7 @@ Unified single-app iOS/iPadOS shell for **ZuLauncher v0.2** combining the Clay m
 
 ## Build & Sideloading
 ```bash
-bash compat/ios/build_ios.sh --device   # Produces unsigned/sideloadable ZuLauncher-v0.2-ios-arm64-64bit.ipa
+bash compat/ios/build_ios.sh --device   # Produces unsigned/sideloadable ZuLauncher-v0.2.1-ios-arm64-64bit.ipa
 bash compat/ios/build_ios.sh --sim      # Builds ad-hoc signed Simulator .app
 ```
 Sideload `.ipa` onto device via **AltStore**, **SideStore**, **Sideloadly**, **TrollStore**, or **Xcode**.

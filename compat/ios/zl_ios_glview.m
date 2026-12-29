@@ -206,7 +206,7 @@ static bool ios_req_mem(
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:nsurl
                                                            cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                        timeoutInterval:20.0];
-        [req setValue:@"ZuLauncher/0.2" forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"ZuLauncher/0.2.1" forHTTPHeaderField:@"User-Agent"];
         if (accept_hdr && accept_hdr[0]) {
             apply_header_line(req, accept_hdr, @"Accept");
         } else {
@@ -278,7 +278,7 @@ static bool ios_dl_file(
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:nsurl
                                                            cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                        timeoutInterval:20.0];
-        [req setValue:@"ZuLauncher/0.2" forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"ZuLauncher/0.2.1" forHTTPHeaderField:@"User-Agent"];
         apply_header_line(req, accept_hdr, @"Accept");
         apply_header_line(req, auth_hdr, @"Authorization");
 

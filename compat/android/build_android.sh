@@ -140,6 +140,7 @@ build_launcher_so_for_abi() {
         "$REPO_ROOT/src/core/zl_extras.c"
         "$REPO_ROOT/src/core/zl_migrator.c"
         "$REPO_ROOT/src/core/zl_mod_installer.c"
+        "$REPO_ROOT/src/core/zl_mo3_compress.c"
         "$REPO_ROOT/src/core/zl_zc_installer.c"
         "$REPO_ROOT/src/core/zl_repo_auth.c"
         "$REPO_ROOT/src/core/zl_updater.c"

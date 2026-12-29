@@ -11,6 +11,7 @@
 #include "zl_fs.h"
 #include "zl_migrator.h"
 #include "zl_mod_installer.h"
+#include "zl_mo3_compress.h"
 #include "zl_repo_auth.h"
 #include "zl_ui_state.h"
 #include "zl_updater.h"
@@ -54,7 +55,8 @@ typedef enum {
     WORK_UPD_ALL,
     WORK_DL_ZUPATHER,
     WORK_INSTALL_FEATURED,
-    WORK_INSTALL_ZULUXER
+    WORK_INSTALL_ZULUXER,
+    WORK_COMPRESS_MO3
 } ZlLinuxWorkKind;
 
 static ZlUiState       g_ui;
@@ -1036,6 +1038,21 @@ static void *worker_thread_main(void *arg) {
         hooks.http = &s_linux_http;
         hooks.auth = &wa->auth_copy;
         ok = zl_install_zuluxer(wa->game_root, &wa->zc_opts, &hooks, linux_log_cb, NULL);
+    } else if (wa->kind == WORK_COMPRESS_MO3) {
+        char mod_dir[ZL_PATH_MAX], mo3_p[ZL_PATH_MAX];
+        snprintf(mod_dir, sizeof(mod_dir), "%s/%s/%s", wa->game_root, ZL_MODS_REL, wa->selected_mod);
+        if (!zl_resolve_ci_file(mod_dir, "music/zuma.mo3", mo3_p, sizeof(mo3_p))) {
+            linux_log_cb("[INFO] No music/zuma.mo3 found in this mod.", NULL);
+            ok = false;
+        } else {
+            ZlMo3CompressStats cs;
+            ok = zl_mo3_compress_file_in_place(mo3_p, &cs, linux_log_cb, NULL);
+            if (ok && cs.already_compressed) {
+                linux_log_cb("[INFO] music/zuma.mo3 is already compressed.", NULL);
+            } else if (ok && cs.samples_compressed == 0) {
+                linux_log_cb("[INFO] music/zuma.mo3 could not be reduced further.", NULL);
+            }
+        }
     }
 
     pthread_mutex_lock(&g_ui_mtx);
@@ -1059,6 +1076,8 @@ static void *worker_thread_main(void *arg) {
         zl_ui_push_log(&g_ui, ok ? "[DONE] Partnered package installed into extras/." : "[FAIL] Partnered package install failed.");
     } else if (wa->kind == WORK_INSTALL_ZULUXER) {
         zl_ui_push_log(&g_ui, ok ? "[DONE] ZuLuxer installed into extras/!" : "[FAIL] ZuLuxer install failed.");
+    } else if (wa->kind == WORK_COMPRESS_MO3) {
+        zl_ui_push_log(&g_ui, ok ? "[DONE] Music compression finished." : "[INFO] Music compression skipped.");
     }
     g_worker_active = 0;
     g_main_dirty = 1;
@@ -1075,7 +1094,8 @@ static void start_worker(ZlLinuxWorkKind kind, const char *title) {
     if (!wa) return;
     wa->kind = kind;
     snprintf(wa->game_root, sizeof(wa->game_root), "%s", g_ui.game_root);
-    snprintf(wa->selected_mod, sizeof(wa->selected_mod), "%s", g_ui.cfg.selected_mod);
+    snprintf(wa->selected_mod, sizeof(wa->selected_mod), "%s",
+             (kind == WORK_COMPRESS_MO3 && g_ui.compress_mod_name[0]) ? g_ui.compress_mod_name : g_ui.cfg.selected_mod);
     snprintf(wa->selected_patch, sizeof(wa->selected_patch), "%s", g_ui.cfg.selected_patch);
     wa->share_userdata = g_ui.cfg.share_vanilla_userdata;
     wa->use_zumatest_log = g_ui.cfg.use_zumatest_log;
@@ -1169,6 +1189,9 @@ static bool handle_pending_action_unlocked(void) {
             break;
         case ZL_ACTION_RUN_ZULUXER_INSTALL:
             start_worker(WORK_INSTALL_ZULUXER, "Installing ZuLuxer...");
+            break;
+        case ZL_ACTION_COMPRESS_MOD_MO3:
+            start_worker(WORK_COMPRESS_MO3, "Compressing music (.mo3)...");
             break;
         case ZL_ACTION_LAUNCH_GAME:
             if (g_ui.cfg.minimize_on_launch && g_win) {

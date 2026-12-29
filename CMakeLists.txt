@@ -22,6 +22,7 @@ add_executable(ZuLauncher WIN32
     src/core/zl_extras.c
     src/core/zl_migrator.c
     src/core/zl_mod_installer.c
+    src/core/zl_mo3_compress.c
     src/core/zl_stage_win.c
     src/core/zl_zc_installer.c
     src/core/zl_repo_auth.c

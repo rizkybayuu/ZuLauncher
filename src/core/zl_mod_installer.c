@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "zl_mod_installer.h"
 #include "zl_archive.h"
+#include "zl_mo3_compress.h"
 #include "zl_validator.h"
 #include "zl_version.h"
 #include "zl_zip.h"
@@ -397,6 +398,16 @@ bool zl_install_mod_candidate(
                      clean_name);
         }
         logger(msg, log_ctx);
+    }
+    if (ok && kind == ZL_PKG_MOD) {
+        char mo3_p[ZL_PATH_MAX];
+        if (zl_resolve_ci_file(dst_dir, "music/zuma.mo3", mo3_p, sizeof(mo3_p))) {
+            uint64_t fsz = 0, fmtime = 0;
+            if (zl_get_file_info(mo3_p, &fsz, &fmtime) && fsz > 2u * 1024u * 1024u) {
+                ZlMo3CompressStats cs;
+                zl_mo3_compress_file_in_place(mo3_p, &cs, logger, log_ctx);
+            }
+        }
     }
     return ok;
 }

@@ -11,6 +11,7 @@
 #include "../core/zl_fs.h"
 #include "../core/zl_migrator.h"
 #include "../core/zl_mod_installer.h"
+#include "../core/zl_mo3_compress.h"
 #include "../core/zl_repo_auth.h"
 #include "../core/zl_stage_win.h"
 #include "../core/zl_ui_state.h"
@@ -635,7 +636,8 @@ typedef enum {
     WORK_UPD_ZC,
     WORK_UPD_ALL,
     WORK_DL_ZUPATHER,
-    WORK_INSTALL_FEATURED
+    WORK_INSTALL_FEATURED,
+    WORK_COMPRESS_MO3
 } ZlWorkKind;
 
 typedef enum {
@@ -758,6 +760,23 @@ static DWORD WINAPI worker_proc(LPVOID param) {
     } else if (kind == WORK_DL_ZUPATHER) {
         ok = zl_download_zupather(g_app.ui.game_root, &g_app.ui.zupather, &g_app.ui.auth,
                                   zl_win_http_transport(), win_log_forward, NULL);
+    } else if (kind == WORK_COMPRESS_MO3) {
+        char mod_base[ZL_PATH_MAX], mod_dir[ZL_PATH_MAX], mo3_p[ZL_PATH_MAX];
+        zl_path_join(mod_base, sizeof(mod_base), g_app.ui.game_root, ZL_MODS_REL);
+        zl_path_join(mod_dir, sizeof(mod_dir), mod_base, g_app.ui.compress_mod_name);
+        if (!zl_resolve_ci_file(mod_dir, "music/zuma.mo3", mo3_p, sizeof(mo3_p))) {
+            win_log_forward("[INFO] No music/zuma.mo3 found in this mod.", NULL);
+            ok = false;
+        } else {
+            ZlMo3CompressStats cs;
+            ok = zl_mo3_compress_file_in_place(mo3_p, &cs, win_log_forward, NULL);
+            if (ok && cs.already_compressed) {
+                win_log_forward("[INFO] music/zuma.mo3 is already compressed.", NULL);
+            } else if (ok && cs.samples_compressed == 0) {
+                win_log_forward("[INFO] music/zuma.mo3 could not be reduced further.", NULL);
+            }
+        }
+    }
     } else if (kind == WORK_INSTALL_FEATURED) {
         ZlZcPlatformHooks hooks = {
             .http_get = zl_win_http_get,
@@ -1008,6 +1027,9 @@ static void process_pending_ui_action(HWND hwnd) {
                 TerminateProcess(g_game_proc, 0);
                 zl_ui_push_log(&g_app.ui, "[LAUNCH] Stopping Zuma Deluxe...");
             }
+            break;
+        case ZL_ACTION_COMPRESS_MOD_MO3:
+            start_worker(WORK_COMPRESS_MO3, "Compressing music (.mo3)...");
             break;
         case ZL_ACTION_TOGGLE_THEME:
             if (g_app.ui.cfg.theme == ZL_THEME_SYSTEM) {

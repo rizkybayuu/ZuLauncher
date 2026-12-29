@@ -528,7 +528,7 @@ void zc_audio_music_play_ex(uint32_t handle, int order, int row, int loop, int u
         ms->loop = loop ? 1 : 0;
     }
     eff_loop = ms->loop;
-    if (reset && ms->raw_data && ms->raw_size > 0u && order >= 0) {
+    if (reset && ms->raw_data && ms->raw_size > 0u && order >= 0 && ms->raw_size <= 16u * 1024u * 1024u) {
         raw_ptr = ms->raw_data;
         raw_sz = ms->raw_size;
     }

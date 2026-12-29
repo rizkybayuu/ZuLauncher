@@ -122,6 +122,7 @@ add_executable(zulauncher-gui
     "${ZL_REPO_ROOT}/src/core/zl_extras.c"
     "${ZL_REPO_ROOT}/src/core/zl_migrator.c"
     "${ZL_REPO_ROOT}/src/core/zl_mod_installer.c"
+    "${ZL_REPO_ROOT}/src/core/zl_mo3_compress.c"
     "${ZL_REPO_ROOT}/src/core/zl_zc_installer.c"
     "${ZL_REPO_ROOT}/src/core/zl_repo_auth.c"
     "${ZL_REPO_ROOT}/src/core/zl_updater.c"

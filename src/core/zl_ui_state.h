@@ -75,6 +75,7 @@ typedef enum {
     ZL_ACTION_LAUNCH_ZUPATHER,
     ZL_ACTION_REFRESH_CATALOG,
     ZL_ACTION_INSTALL_FEATURED,
+    ZL_ACTION_COMPRESS_MOD_MO3,
     ZL_ACTION_COPY_LOG,
     ZL_ACTION_OPEN_URL,
     ZL_ACTION_EXIT
@@ -187,6 +188,7 @@ typedef struct {
     char                rename_old_name[128];
     char                rename_input[128];
     char                rename_error[160];
+    char                compress_mod_name[128];
 
     ZlZcInstallOpts     zc_opts;
     ZlZcInstallOpts     zlx_opts;

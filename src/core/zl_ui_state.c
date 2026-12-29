@@ -1734,6 +1734,17 @@ static void on_click_ctx_rename(Clay_ElementId id, Clay_PointerData pd, void *ud
     }
 }
 
+static void on_click_ctx_compress_mo3(Clay_ElementId id, Clay_PointerData pd, void *ud) {
+    (void)id;
+    ZlUiState *st = (ZlUiState *)ud;
+    if (pd.state == CLAY_POINTER_DATA_PRESSED_THIS_FRAME && st && !st->busy &&
+        st->ctx_menu_kind == 1 && st->ctx_menu_name[0]) {
+        snprintf(st->compress_mod_name, sizeof(st->compress_mod_name), "%s", st->ctx_menu_name);
+        st->ctx_menu_kind = 0;
+        st->pending_action = ZL_ACTION_COMPRESS_MOD_MO3;
+    }
+}
+
 static void on_click_ctx_remove(Clay_ElementId id, Clay_PointerData pd, void *ud) {
     (void)id;
     ZlUiState *st = (ZlUiState *)ud;
@@ -5785,8 +5796,8 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
 
         /* 6b. Right-Click Context Menu for Mod / Patch / ZuPather rows */
         if (st->ctx_menu_kind > 0 && st->modal == ZL_MODAL_NONE) {
-            float ctx_w = 148.0f;
-            float ctx_h = (st->ctx_menu_kind == 3) ? 34.0f : 62.0f;
+            float ctx_w = (st->ctx_menu_kind == 1) ? 184.0f : 148.0f;
+            float ctx_h = (st->ctx_menu_kind == 1) ? 90.0f : (st->ctx_menu_kind == 3 ? 34.0f : 62.0f);
             float cx = st->ctx_menu_x;
             float cy = st->ctx_menu_y;
             if (cx + ctx_w > win_w - 6.0f) cx = win_w - ctx_w - 6.0f;
@@ -5813,7 +5824,11 @@ void zl_ui_build_clay_tree(ZlUiState *st, float win_w, float win_h, float pointe
                 .cornerRadius = CLAY_CORNER_RADIUS(4),
                 .border = { .width = CLAY_BORDER_OUTSIDE(1), .color = c_col(cpopup_bd) }
             }) {
-                if (st->ctx_menu_kind == 1 || st->ctx_menu_kind == 2) {
+                if (st->ctx_menu_kind == 1) {
+                    build_menu_dropdown_item_ex("CtxRename", 0, "Rename", NULL, !st->busy, false, false, false, pal, dark, on_click_ctx_rename, st);
+                    build_menu_dropdown_item_ex("CtxCompMo3", 0, "Compress Music (.mo3)", NULL, !st->busy, false, false, false, pal, dark, on_click_ctx_compress_mo3, st);
+                    build_menu_dropdown_item_ex("CtxRemove", 0, "Remove", NULL, !st->busy, false, false, false, pal, dark, on_click_ctx_remove, st);
+                } else if (st->ctx_menu_kind == 2) {
                     build_menu_dropdown_item_ex("CtxRename", 0, "Rename", NULL, !st->busy, false, false, false, pal, dark, on_click_ctx_rename, st);
                     build_menu_dropdown_item_ex("CtxRemove", 0, "Remove", NULL, !st->busy, false, false, false, pal, dark, on_click_ctx_remove, st);
                 } else {

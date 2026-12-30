@@ -22,7 +22,7 @@
 #define MIN_TARGET_W          480
 #define MIN_TARGET_H          320
 #define ZDC_CLIENT_W          656
-#define MAX_MODULES           23
+#define MAX_MODULES           24
 #define RES_MODULE_COUNT      2
 
 typedef struct {
@@ -37,7 +37,7 @@ typedef struct {
 } ZcChkModule;
 
 /* Exact ZuCompleluxe Windows module table (23 modules, matching ZuCompleluxe/src/zumadllchecker.dll.c) */
-static const ZcChkModule k_zucompleluxe_mods[23] = {
+static const ZcChkModule k_zucompleluxe_mods[24] = {
     { "zumadllchecker.dll",  "zumadllchecker.dll",  "Core Gatekeeper & Integrity Checker",   true,  false, false, true, false },
     { "zumacplxcredit.dll",  "zumacplxcredit.dll",  "Developer Credits Screen Mod",          false, false, false, true, false },
     { "zumacustommap.dll",   "zumacustommap.dll",   "Gauntlet Custom Map Extender",          false, false, false, true, false },
@@ -59,12 +59,13 @@ static const ZcChkModule k_zucompleluxe_mods[23] = {
     { "zumacolorramp.dll",   "zumacolorramp.dll",   "Dynamic Color Ramp-Up & Balance Engine",  false, false, false, true, false },
     { "zumaachievement.dll", "zumaachievement.dll", "Achievements, Trophies & Rewards Engine", false, false, false, true, false },
     { "zumaextraadv.dll",    "zumaextraadv.dll",    "Extra Adventure Progression Engine",      false, false, false, true, false },
-    /* Category 3: Resolution & Display Driver Modules (21..22) */
+    { "zumapopup.dll",       "zumapopup.dll",       "Loading Screen Tips Popup Engine",        false, false, false, true, false },
+    /* Category 3: Resolution & Display Driver Modules (22..23) */
     { "zumadisplay.dll",     "zumadisplay.dll",     "Display & Window Driver (F11/DD)",      false, false, false, true, false },
     { "zumareshandler.dll",  "zumareshandler.dll",  "Resolution & UI Layout Patcher",        false, false, false, true, false },
 };
 
-static const int k_zucompleluxe_compmask_idx[23] = {
+static const int k_zucompleluxe_compmask_idx[24] = {
       0, /* 0:  zumadllchecker.dll */
       5, /* 1:  zumacplxcredit.dll */
       4, /* 2:  zumacustommap.dll  */
@@ -84,14 +85,15 @@ static const int k_zucompleluxe_compmask_idx[23] = {
     141, /* 16: zumaextraskin.dll  */
     142, /* 17: zumacustompath.dll */
     143, /* 18: zumacolorramp.dll  */
-     -1, /* 19: zumaachievement.dll*/
-     -1, /* 20: zumaextraadv.dll   */
-      7, /* 21: zumadisplay.dll    */
-      8  /* 22: zumareshandler.dll */
+    144, /* 19: zumaachievement.dll*/
+    145, /* 20: zumaextraadv.dll   */
+    146, /* 21: zumapopup.dll      */
+      7, /* 22: zumadisplay.dll    */
+      8  /* 23: zumareshandler.dll */
 };
 
 /* Exact ZuLuxer Windows module table (17 modules, matching ZuLuxer/src/zumadllchecker.dll.c) */
-static const ZcChkModule k_zuluxer_mods[17] = {
+static const ZcChkModule k_zuluxer_mods[18] = {
     { "zumadllchecker.dll",  "zumadllchecker.dll",  "Core Gatekeeper & Integrity Checker",   true,  false, false, true, false },
     { "zumacplxcredit.dll",  "zumacplxcredit.dll",  "Developer Credits Screen Mod",          false, false, false, true, false },
     { "zumacustommap.dll",   "zumacustommap.dll",   "Gauntlet Custom Map Extender",          false, false, false, true, false },
@@ -107,12 +109,13 @@ static const ZcChkModule k_zuluxer_mods[17] = {
     { "zumacustompath.dll",  "zumacustompath.dll",  "Relative Level Asset Path Engine",        false, false, false, true, false },
     { "zumaluxorport.dll",   "zumaluxorport.dll",   "Luxor Pyramid Z-Order & Danger Engine",   true,  false, false, true, false },
     { "zumaextraadv.dll",    "zumaextraadv.dll",    "Extra Adventure Progression Engine",      true,  false, false, true, false },
-    /* Category 3: Resolution & Display Driver Modules (15..16) */
+    { "zumapopup.dll",       "zumapopup.dll",       "Loading Screen Tips Popup Engine",        false, false, false, true, false },
+    /* Category 3: Resolution & Display Driver Modules (16..17) */
     { "zumadisplay.dll",     "zumadisplay.dll",     "Display & Window Driver (F11/DD)",      false, false, false, true, false },
     { "zumareshandler.dll",  "zumareshandler.dll",  "Resolution & UI Layout Patcher",        false, false, false, true, false },
 };
 
-static const int k_zuluxer_compmask_idx[17] = {
+static const int k_zuluxer_compmask_idx[18] = {
       0, /* 0:  zumadllchecker.dll */
       5, /* 1:  zumacplxcredit.dll */
       4, /* 2:  zumacustommap.dll  */
@@ -126,16 +129,17 @@ static const int k_zuluxer_compmask_idx[17] = {
     140, /* 10: zumaerrorreport.dll*/
     141, /* 11: zumaextraskin.dll  */
     142, /* 12: zumacustompath.dll */
-     -1, /* 13: zumaluxorport.dll  */
-     -1, /* 14: zumaextraadv.dll   */
-      7, /* 15: zumadisplay.dll    */
-      8  /* 16: zumareshandler.dll */
+    144, /* 13: zumaluxorport.dll  */
+    145, /* 14: zumaextraadv.dll   */
+    146, /* 15: zumapopup.dll      */
+      7, /* 16: zumadisplay.dll    */
+      8  /* 17: zumareshandler.dll */
 };
 
 static bool        g_is_zuluxer          = false;
-static int         g_mod_count           = 23;
-static int         g_gameplay_mod_count  = 21;
-static int         g_res_mod_start       = 21;
+static int         g_mod_count           = 24;
+static int         g_gameplay_mod_count  = 22;
+static int         g_res_mod_start       = 22;
 static ZcChkModule g_chk_mods[MAX_MODULES];
 static int         g_mod_to_compmask_idx[MAX_MODULES];
 
@@ -470,16 +474,16 @@ static void check_and_load_modules(const char *game_dir, int is_lite) {
     char det_dummy[1280];
     g_is_zuluxer = (file_exists_ci_rel(game_dir, "modules", "zumaluxorport.dll", det_dummy, sizeof(det_dummy)) != 0);
     if (g_is_zuluxer) {
-        g_mod_count = 17;
-        g_gameplay_mod_count = 15;
-        g_res_mod_start = 15;
+        g_mod_count = 18;
+        g_gameplay_mod_count = 16;
+        g_res_mod_start = 16;
         memcpy(g_chk_mods, k_zuluxer_mods, sizeof(k_zuluxer_mods));
         memcpy(g_mod_to_compmask_idx, k_zuluxer_compmask_idx, sizeof(k_zuluxer_compmask_idx));
         is_lite = 0;
     } else {
-        g_mod_count = 23;
-        g_gameplay_mod_count = 21;
-        g_res_mod_start = 21;
+        g_mod_count = 24;
+        g_gameplay_mod_count = 22;
+        g_res_mod_start = 22;
         memcpy(g_chk_mods, k_zucompleluxe_mods, sizeof(k_zucompleluxe_mods));
         memcpy(g_mod_to_compmask_idx, k_zucompleluxe_compmask_idx, sizeof(k_zucompleluxe_compmask_idx));
     }
@@ -1119,7 +1123,7 @@ static Clay_RenderCommandArray build_checker_layout(
     static char s_patch_buf[96];
     static char s_res_str[48];
     const char *pv = getenv("ZL_PATCH_VER");
-    if (!pv || !pv[0]) pv = g_is_zuluxer ? "v0.1.2" : "v0.9.2";
+    if (!pv || !pv[0]) pv = g_is_zuluxer ? "v0.1.3" : "v0.9.3";
     if (g_is_zuluxer) snprintf(s_patch_buf, sizeof(s_patch_buf), "ZuLuxer %.32s", pv);
     else if (is_lite) snprintf(s_patch_buf, sizeof(s_patch_buf), "ZuCompleluxe %.32s Lite", pv);
     else              snprintf(s_patch_buf, sizeof(s_patch_buf), "ZuCompleluxe %.32s", pv);
@@ -1501,7 +1505,7 @@ int zc_linux_show_dll_checker(const char *exe_path, const char *game_dir, int is
 
     char title_buf[128];
     const char *pv_t = getenv("ZL_PATCH_VER");
-    if (!pv_t || !pv_t[0]) pv_t = g_is_zuluxer ? "v0.1.2" : "v0.9.2";
+    if (!pv_t || !pv_t[0]) pv_t = g_is_zuluxer ? "v0.1.3" : "v0.9.3";
     snprintf(title_buf, sizeof(title_buf),
              g_is_zuluxer ? "ZuLuxer %.32s - Module & Dependency Checker"
              : (is_lite   ? "ZuCompleluxe %.32s Lite - Module & Dependency Checker"

@@ -3356,6 +3356,21 @@ static ZlImg zl_load_font_src(const ZlBackupCtx *bak, const char *rel_path) {
     return empty;
 }
 
+static ZlImg zl_load_deployed_font_src(const ZlBackupCtx *bak, const char *rel_path) {
+    char actual[1024], p[1024];
+    zl_join_path(p, sizeof(p), bak->zuma_dir, rel_path);
+    if (zl_file_exists(p)) {
+        ZlImg im = zl_load_img_file(p);
+        if (im.px) return im;
+    }
+    if (zl_find_ci_rel(bak->zuma_dir, rel_path, actual, sizeof(actual))) {
+        zl_join_path(p, sizeof(p), bak->zuma_dir, actual);
+        ZlImg im = zl_load_img_file(p);
+        if (im.px) return im;
+    }
+    return zl_load_font_src(bak, rel_path);
+}
+
 typedef struct { int x, y, w, h; } ZlRect;
 
 /* Parse Define RectList ( (x, y, w, h), ... ); from a PopCap font descriptor .txt */
@@ -3617,7 +3632,7 @@ static bool zl_synthesize_luxor_fonts(const ZlMjz *m, ZlBackupCtx *bak, zl_synth
             char png_rel[128], txt_rel[128], txt_abs[1024], dst[1024];
             snprintf(png_rel, sizeof(png_rel), "fonts/%s.png", k_display[ti].stem);
             snprintf(txt_rel, sizeof(txt_rel), "fonts/%s.txt", k_display[ti].stem);
-            ZlImg im = zl_load_font_src(bak, png_rel);
+            ZlImg im = zl_load_deployed_font_src(bak, png_rel);
             if (!im.px) continue;
             if (zl_find_ci_rel(bak->zuma_dir, txt_rel, txt_abs, sizeof(txt_abs))) {
                 char full_txt[1024];
@@ -3635,8 +3650,8 @@ static bool zl_synthesize_luxor_fonts(const ZlMjz *m, ZlBackupCtx *bak, zl_synth
             zl_img_free(&im);
         }
         /* A3: nativealienextended18 (FONT_TITLE) -> Carved Silver / Ivory-Stone RGBA PNG */
-        ZlImg rgb18 = zl_load_font_src(bak, "fonts/nativealienextended18.gif");
-        ZlImg a18   = zl_load_font_src(bak, "fonts/_nativealienextended18.gif");
+        ZlImg rgb18 = zl_load_deployed_font_src(bak, "fonts/nativealienextended18.gif");
+        ZlImg a18   = zl_load_deployed_font_src(bak, "fonts/_nativealienextended18.gif");
         if (rgb18.px) {
             if (a18.px && a18.w == rgb18.w && a18.h == rgb18.h) {
                 for (int i = 0; i < rgb18.w * rgb18.h; i++) {

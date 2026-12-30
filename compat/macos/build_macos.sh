@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-VERSION="v0.2.2"
+VERSION="v0.2.3"
 ARCH_MODE="$(uname -m)"
 MAKE_ARCHIVE=1
 MACOS_MIN_OVERRIDE=""

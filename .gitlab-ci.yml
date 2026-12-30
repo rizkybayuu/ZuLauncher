@@ -51,9 +51,9 @@ build_windows:
         -DCMAKE_C_FLAGS="-O2 -I/tmp/gifdeps/include -I${SYSROOT}/include" \
         -DCMAKE_EXE_LINKER_FLAGS="-L/tmp/gifdeps/lib -L${SYSROOT}/lib"
       cmake --build .ci_build_win32 --parallel
-    - test -f builds_v0.2.2/ZuLauncher.exe
+    - test -f builds_v0.2.3/ZuLauncher.exe
     - |
-      python3 - builds_v0.2.2/ZuLauncher.exe <<'PYEOF'
+      python3 - builds_v0.2.3/ZuLauncher.exe <<'PYEOF'
       import struct, sys
 
       ALLOWED = {
@@ -109,7 +109,7 @@ build_windows:
       print(f"PASS {path}: os=5.1/sub=5.1, {len(imports)} system imports ({', '.join(imports)})")
       PYEOF
     - mkdir -p dist/windows
-    - cp -f builds_v0.2.2/ZuLauncher.exe dist/windows/ZuLauncher.exe
+    - cp -f builds_v0.2.3/ZuLauncher.exe dist/windows/ZuLauncher.exe
     - (cd dist/windows && sha256sum ZuLauncher.exe > SHA256SUMS-windows.txt)
   artifacts:
     expire_in: 14 days
@@ -133,7 +133,7 @@ build_linux:
         zlib1g-dev libgif-dev libwebp-dev libopenmpt0 python3
     - bash compat/linux/build_linux.sh
     - mkdir -p dist/linux
-    - cp -f builds_v0.2.2/ZuLauncher.AppImage dist/linux/ZuLauncher.AppImage
+    - cp -f builds_v0.2.3/ZuLauncher.AppImage dist/linux/ZuLauncher.AppImage
     - chmod 0755 dist/linux/ZuLauncher.AppImage
   artifacts:
     expire_in: 14 days

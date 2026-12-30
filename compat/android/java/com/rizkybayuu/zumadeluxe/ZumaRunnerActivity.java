@@ -45,6 +45,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.Display;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -81,8 +82,7 @@ import java.util.Map;
 
 public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callback {
     private static final int ZRES_MAGIC = 0x53455A52; /* 'RZES' little-endian */
-    private static final int GAMEPLAY_MODULE_COUNT = 19;
-    private static final String ZUCOMPLELUXE_VERSION = "v0.9.2";
+    private static final String ZUCOMPLELUXE_VERSION = "v0.9.3";
     private static final String GITHUB_URL = "https://github.com/rizkybayuu";
     private static final String GITLAB_URL = "https://gitlab.com/rizkybayuu";
 
@@ -137,6 +137,15 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
     private FrameLayout rootLayout;
     private SurfaceView surfaceView;
     private TextView statusOverlay;
+    private LinearLayout statusContainer;
+    private LinearLayout aotTipCard;
+    private TextView aotTipTitleView;
+    private TextView aotTipBodyView;
+    private TextView aotTipIdxView;
+    private String[][] aotTipsDeck;
+    private int[] aotTipOrder;
+    private int aotTipPos = 0;
+    private Runnable aotTipRotator;
     private View checkerOverlay;
     private View errorOverlay = null;
     private ModuleDep[] currentModules = null;
@@ -206,11 +215,40 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
     private float pendingClickUpGx = 0.0f;
     private float pendingClickUpGy = 0.0f;
     private long lastBackExitPromptMs = 0L;
+    private int backPressCount = 0;
+    private Runnable rehideSystemBarsRunnable;
+    private Runnable stubbornBarCheckRunnable;
     private boolean appFocusPaused = false;
     private volatile Uri pendingSaveExportUri = null;
     private volatile String pendingSaveStagePath = null;
 
-    private static ModuleDep[] createModuleList() {
+    private static int getGameplayModuleCount(boolean isZuluxer) {
+        return isZuluxer ? 16 : 22;
+    }
+
+    private static ModuleDep[] createModuleList(boolean isZuluxer) {
+        if (isZuluxer) {
+            return new ModuleDep[] {
+                new ModuleDep("zumadllchecker.dll",  "Core Gatekeeper & Integrity Checker",    true,  false),
+                new ModuleDep("zumacplxcredit.dll",  "Developer Credits Screen Mod",           false, false),
+                new ModuleDep("zumacustommap.dll",   "Gauntlet Custom Map Extender",           false, false),
+                new ModuleDep("zumatestingkit.dll",  "Dev Testing Kit & Secret Temple 5",      false, false),
+                new ModuleDep("zumaextracolor.dll",  "7-Color Luxor Ball Pipeline Engine",     false, false),
+                new ModuleDep("zumapriority.dll",    "Priority 0..20 Layer & Bake Engine",     false, false),
+                new ModuleDep("zumablends.dll",      "33 Affinity Blend Modes Engine",         false, false),
+                new ModuleDep("zumapathattr.dll",    "Curve Engine & Teleport Driver",         false, false),
+                new ModuleDep("zumaextraoption.dll", "Adaptive 3-D Visual & Extended Options", false, false),
+                new ModuleDep("zumacolorblind.dll",  "Colorblind Symbol Overlay Engine",       false, false),
+                new ModuleDep("zumaerrorreport.dll", "Modern Clay Error & Crash Reporter",     false, false),
+                new ModuleDep("zumaextraskin.dll",   "Parameterized Level Variants & Skins",   true,  false),
+                new ModuleDep("zumacustompath.dll",  "Relative Level Asset Path Engine",       false, false),
+                new ModuleDep("zumaluxorport.dll",   "Luxor Pyramid Z-Order & Danger Engine",  true,  false),
+                new ModuleDep("zumaextraadv.dll",    "Extra Adventure Progression Engine",     true,  false),
+                new ModuleDep("zumapopup.dll",       "Loading Screen Tips Popup Engine",       false, false),
+                new ModuleDep("zumadisplay.dll",     "Display & Window Driver (F11/DD)",       false, false),
+                new ModuleDep("zumareshandler.dll",  "Resolution & UI Layout Patcher",         false, false)
+            };
+        }
         return new ModuleDep[] {
             new ModuleDep("zumadllchecker.dll",  "Core Gatekeeper & Integrity Checker",    true,  false),
             new ModuleDep("zumacplxcredit.dll",  "Developer Credits Screen Mod",           false, false),
@@ -232,6 +270,8 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             new ModuleDep("zumacustompath.dll",  "Relative Level Asset Path Engine",       false, false),
             new ModuleDep("zumacolorramp.dll",   "Dynamic Color Ramp-Up & Balance Engine", false, false),
             new ModuleDep("zumaachievement.dll", "Achievements, Trophies & Rewards Engine", false, false),
+            new ModuleDep("zumaextraadv.dll",    "Extra Adventure Progression Engine",     false, false),
+            new ModuleDep("zumapopup.dll",       "Loading Screen Tips Popup Engine",       false, false),
             new ModuleDep("zumadisplay.dll",     "Display & Window Driver (F11/DD)",       false, false),
             new ModuleDep("zumareshandler.dll",  "Resolution & UI Layout Patcher",         false, false)
         };
@@ -373,6 +413,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.BLACK);
+        installSystemBarInsetProtection();
 
         surfaceView = new GameSurfaceView(this);
         surfaceView.setFocusable(true);
@@ -384,19 +425,13 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
-        statusOverlay = new TextView(this);
-        statusOverlay.setText("Loading Zuma Deluxe...");
-        statusOverlay.setTextColor(0xFFE8EAED);
-        statusOverlay.setBackgroundColor(0xB814181E);
-        statusOverlay.setPadding(36, 20, 36, 20);
-        statusOverlay.setTextSize(15.0f);
-        statusOverlay.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.CENTER;
-        rootLayout.addView(statusOverlay, lp);
+        rootLayout.addView(buildStatusOverlayContainer(isZuLuxerPatch()), lp);
 
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(rootLayout);
         requestMaxDisplayRefreshRate();
         startStatusPolling();
@@ -895,10 +930,25 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         });
     }
 
+    private void cancelSystemBarRunnables() {
+        if (uiHandler != null) {
+            if (rehideSystemBarsRunnable != null) {
+                uiHandler.removeCallbacks(rehideSystemBarsRunnable);
+                rehideSystemBarsRunnable = null;
+            }
+            if (stubbornBarCheckRunnable != null) {
+                uiHandler.removeCallbacks(stubbornBarCheckRunnable);
+                stubbornBarCheckRunnable = null;
+            }
+        }
+    }
+
     private void quitAppCompletely() {
         if (quitting) return;
         quitting = true;
         cancelLongPressTimer();
+        cancelSystemBarRunnables();
+        cancelAotTipRotation();
         if (uiHandler != null && statusPoller != null) {
             uiHandler.removeCallbacks(statusPoller);
         }
@@ -956,7 +1006,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
                 if (nativeStarted) {
                     if (ZumaNativeBridge.nativeHasExited()) {
                         if (ZumaNativeBridge.nativeHasCrashReport()) {
-                            statusOverlay.setVisibility(View.GONE);
+                            hideLoadingStatus();
                             showErrorReportDialog(
                                     ZumaNativeBridge.nativeGetCrashTitle(),
                                     ZumaNativeBridge.nativeGetCrashPath(),
@@ -968,8 +1018,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
                             return;
                         }
                         String st = ZumaNativeBridge.nativeGetStatus();
-                        statusOverlay.setText("Error: " + st);
-                        statusOverlay.setVisibility(View.VISIBLE);
+                        setLoadingStatus("Error: " + st, false);
                         return;
                     }
                     String openUrl = ZumaNativeBridge.nativePollOpenUrl();
@@ -990,8 +1039,8 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
 
                     long frames = ZumaNativeBridge.nativeGetFramesPresented();
                     if (frames > 0) {
-                        if (statusOverlay.getVisibility() != View.GONE) {
-                            statusOverlay.setVisibility(View.GONE);
+                        if (statusContainer.getVisibility() != View.GONE) {
+                            hideLoadingStatus();
                         }
                     } else {
                         String st = ZumaNativeBridge.nativeGetStatus();
@@ -1006,9 +1055,213 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         uiHandler.postDelayed(statusPoller, 200);
     }
 
+    private void initAotTipsDeck(boolean isZuluxer) {
+        String tip6Title = isZuluxer ? "LUXOR PYRAMID & 7 COLORS" : "ACHIEVEMENTS & REWARDS";
+        String tip6Body  = isZuluxer
+                ? "ZuLuxer features a 7-color Luxor sphere set, dynamic Pyramid danger cover, and Spiral Edition progression."
+                : "Open the Trophies statue on Main Menu to track 85 achievements, unlock 22 rewards, and export your card.";
+        aotTipsDeck = new String[][] {
+            { "ANDROID & IOS CONTROLS",    "Long-press (0.4s) or tap with 2 fingers to swap ball. Swipe with 2 fingers to scroll Achievements." },
+            { "TOUCH DRAG & MIDDLE CLICK", "Quick double-tap and hold to drag. Long-press with 2 fingers (or 3-finger tap) for Middle-Click." },
+            { "BACK BUTTON & PAUSE",       "Press Android Back in-game to pause. Outside gameplay, Back sends ESC to close menus and dialogs." },
+            { "SCREEN RECORD & STREAMING", "Android & iOS Game Mode keep audio capture enabled. Avoid swiping the app away during first AOT load." },
+            { "MULTIPLATFORM ZULAUNCHER",  "Play Zuma Deluxe on Windows, Linux, macOS, Android & iOS with mods, patches, and cloud updates via ZuLauncher." },
+            { tip6Title, tip6Body },
+            { "EXTRA ADVENTURE MODES",     "Mods with multiple <StageProgression> entries unlock an Extra Adventure selector automatically." },
+            { "COLORBLIND & 3D VISUALS",   "Enable Colorblind symbols and Adaptive 3-D Visual Acceleration in Options for clearer visibility." },
+            { "WIDESCREEN & LAYOUT.XML",   "Customize resolutions, HUD positions, and popup coordinates anytime inside properties/layout.xml." },
+            { "ZUPATHER MAP MAKER",        "Create custom curves, paths, and stages visually with ZuPather on Windows, Linux, or macOS." },
+            { "ISOLATED MOD OVERLAYS",     "ZuLauncher keeps your vanilla Zuma folder clean by loading mods and patches from extras/ overlays." },
+            { "DESKTOP SHORTCUTS",         "Space pauses gameplay or swaps in menus. Press F11 to toggle fullscreen with zumadisplay.dll." }
+        };
+        int n = aotTipsDeck.length;
+        aotTipOrder = new int[n];
+        for (int i = 0; i < n; i++) aotTipOrder[i] = i;
+        java.util.Random rng = new java.util.Random(System.nanoTime());
+        /* Shuffle mobile tips (0..3) into front slots so Android users see touch guidance immediately */
+        for (int i = 3; i > 0; i--) {
+            int j = rng.nextInt(i + 1);
+            int tmp = aotTipOrder[i]; aotTipOrder[i] = aotTipOrder[j]; aotTipOrder[j] = tmp;
+        }
+        for (int i = n - 1; i > 4; i--) {
+            int j = 4 + rng.nextInt(i - 3);
+            int tmp = aotTipOrder[i]; aotTipOrder[i] = aotTipOrder[j]; aotTipOrder[j] = tmp;
+        }
+        aotTipPos = 0;
+    }
+
+    private void renderAotTip() {
+        if (aotTipsDeck == null || aotTipOrder == null || aotTipsDeck.length == 0) return;
+        int idx = aotTipOrder[aotTipPos];
+        if (aotTipTitleView != null) aotTipTitleView.setText(aotTipsDeck[idx][0]);
+        if (aotTipBodyView != null)  aotTipBodyView.setText(aotTipsDeck[idx][1]);
+        if (aotTipIdxView != null)   aotTipIdxView.setText((aotTipPos + 1) + "/" + aotTipsDeck.length);
+    }
+
+    private void stepAotTip(int delta) {
+        if (aotTipsDeck == null || aotTipsDeck.length == 0) return;
+        aotTipPos = (aotTipPos + delta) % aotTipsDeck.length;
+        if (aotTipPos < 0) aotTipPos += aotTipsDeck.length;
+        renderAotTip();
+        scheduleAotTipRotation();
+    }
+
+    private void cancelAotTipRotation() {
+        if (uiHandler != null && aotTipRotator != null) {
+            uiHandler.removeCallbacks(aotTipRotator);
+        }
+    }
+
+    private void scheduleAotTipRotation() {
+        cancelAotTipRotation();
+        if (uiHandler == null || aotTipCard == null || aotTipCard.getVisibility() != View.VISIBLE) return;
+        if (aotTipRotator == null) {
+            aotTipRotator = new Runnable() {
+                @Override
+                public void run() {
+                    if (quitting || aotTipCard == null || aotTipCard.getVisibility() != View.VISIBLE) return;
+                    aotTipPos = (aotTipPos + 1) % aotTipsDeck.length;
+                    renderAotTip();
+                    if (uiHandler != null) uiHandler.postDelayed(this, 7000L);
+                }
+            };
+        }
+        uiHandler.postDelayed(aotTipRotator, 7000L);
+    }
+
+    private void setLoadingStatus(String msg, boolean showTips) {
+        if (statusOverlay != null && msg != null) statusOverlay.setText(msg);
+        if (statusContainer != null) statusContainer.setVisibility(View.VISIBLE);
+        if (statusOverlay != null) statusOverlay.setVisibility(View.VISIBLE);
+        if (aotTipCard != null) {
+            if (showTips) {
+                renderAotTip();
+                aotTipCard.setVisibility(View.VISIBLE);
+                scheduleAotTipRotation();
+            } else {
+                cancelAotTipRotation();
+                aotTipCard.setVisibility(View.GONE);
+            }
+        }
+    }
+
+    private void hideLoadingStatus() {
+        cancelAotTipRotation();
+        if (aotTipCard != null) aotTipCard.setVisibility(View.GONE);
+        if (statusOverlay != null) statusOverlay.setVisibility(View.GONE);
+        if (statusContainer != null) statusContainer.setVisibility(View.GONE);
+    }
+
+    private LinearLayout buildStatusOverlayContainer(boolean isZuluxer) {
+        initAotTipsDeck(isZuluxer);
+        float dens = getResources().getDisplayMetrics().density;
+        int dp = (int) (dens + 0.5f);
+        if (dp < 1) dp = 1;
+
+        statusContainer = new LinearLayout(this);
+        statusContainer.setOrientation(LinearLayout.VERTICAL);
+        statusContainer.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        statusOverlay = new TextView(this);
+        statusOverlay.setText("Loading Zuma Deluxe...");
+        statusOverlay.setTextColor(0xFFE8EAED);
+        android.graphics.drawable.GradientDrawable stBg = new android.graphics.drawable.GradientDrawable();
+        stBg.setColor(0xD8161C14);
+        stBg.setCornerRadius(6 * dens);
+        stBg.setStroke(Math.max(1, (int)(1.2f * dens)), 0xFF7D7440);
+        statusOverlay.setBackground(stBg);
+        statusOverlay.setPadding(18 * dp, 10 * dp, 18 * dp, 10 * dp);
+        statusOverlay.setTextSize(15.0f);
+        statusOverlay.setGravity(Gravity.CENTER);
+        statusContainer.addView(statusOverlay, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        aotTipCard = new LinearLayout(this);
+        aotTipCard.setOrientation(LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable cardBg = new android.graphics.drawable.GradientDrawable();
+        cardBg.setColor(0xE81E2B19);
+        cardBg.setCornerRadius(8 * dens);
+        cardBg.setStroke(Math.max(1, (int)(1.5f * dens)), 0xFFC8AD55);
+        aotTipCard.setBackground(cardBg);
+        aotTipCard.setPadding(14 * dp, 10 * dp, 14 * dp, 10 * dp);
+        aotTipCard.setVisibility(View.GONE);
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        aotTipTitleView = new TextView(this);
+        aotTipTitleView.setTextColor(0xFFFFE14D);
+        aotTipTitleView.setTextSize(12.5f);
+        aotTipTitleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        hdr.addView(aotTipTitleView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        aotTipIdxView = new TextView(this);
+        aotTipIdxView.setTextColor(0xFFD8E2B8);
+        aotTipIdxView.setTextSize(11.0f);
+        aotTipIdxView.setPadding(6 * dp, 0, 8 * dp, 0);
+        hdr.addView(aotTipIdxView);
+
+        TextView prevBtn = new TextView(this);
+        prevBtn.setText("<");
+        prevBtn.setTextColor(0xFFD5E520);
+        prevBtn.setTextSize(13.0f);
+        prevBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        prevBtn.setGravity(Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable btnBg = new android.graphics.drawable.GradientDrawable();
+        btnBg.setColor(0xFF396127);
+        btnBg.setCornerRadius(4 * dens);
+        btnBg.setStroke(Math.max(1, dp), 0xFF9EB37E);
+        prevBtn.setBackground(btnBg);
+        prevBtn.setPadding(10 * dp, 2 * dp, 10 * dp, 2 * dp);
+        prevBtn.setOnClickListener(v -> stepAotTip(-1));
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pLp.rightMargin = 6 * dp;
+        hdr.addView(prevBtn, pLp);
+
+        TextView nextBtn = new TextView(this);
+        nextBtn.setText(">");
+        nextBtn.setTextColor(0xFFD5E520);
+        nextBtn.setTextSize(13.0f);
+        nextBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        nextBtn.setGravity(Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable btnBg2 = new android.graphics.drawable.GradientDrawable();
+        btnBg2.setColor(0xFF396127);
+        btnBg2.setCornerRadius(4 * dens);
+        btnBg2.setStroke(Math.max(1, dp), 0xFF9EB37E);
+        nextBtn.setBackground(btnBg2);
+        nextBtn.setPadding(10 * dp, 2 * dp, 10 * dp, 2 * dp);
+        nextBtn.setOnClickListener(v -> stepAotTip(1));
+        hdr.addView(nextBtn);
+        aotTipCard.addView(hdr);
+
+        View div = new View(this);
+        div.setBackgroundColor(0x88C8AD55);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp));
+        dLp.topMargin = 5 * dp;
+        dLp.bottomMargin = 6 * dp;
+        aotTipCard.addView(div, dLp);
+
+        aotTipBodyView = new TextView(this);
+        aotTipBodyView.setTextColor(0xFFF4F6E8);
+        aotTipBodyView.setTextSize(12.5f);
+        aotTipBodyView.setLineSpacing(2 * dens, 1.0f);
+        aotTipCard.addView(aotTipBodyView);
+
+        int cardW = Math.min((int)(420 * dens), Math.max((int)(280 * dens), getResources().getDisplayMetrics().widthPixels - 48 * dp));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(cardW, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cLp.topMargin = 12 * dp;
+        statusContainer.addView(aotTipCard, cLp);
+        renderAotTip();
+        return statusContainer;
+    }
+
     @Override
     protected void onDestroy() {
         cancelLongPressTimer();
+        cancelSystemBarRunnables();
         if (uiHandler != null && statusPoller != null) {
             uiHandler.removeCallbacks(statusPoller);
         }
@@ -1079,52 +1332,157 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         try {
             Display d = getWindowManager().getDefaultDisplay();
             if (d == null) return;
-            float bestHz = d.getRefreshRate();
-            if (Build.VERSION.SDK_INT >= 23) {
-                Display.Mode cur = d.getMode();
-                Display.Mode bestMode = cur;
-                Display.Mode[] modes = d.getSupportedModes();
-                if (modes != null && cur != null) {
-                    for (Display.Mode m : modes) {
-                        if (m.getPhysicalWidth() == cur.getPhysicalWidth() &&
-                            m.getPhysicalHeight() == cur.getPhysicalHeight() &&
-                            m.getRefreshRate() > bestHz) {
-                            bestHz = m.getRefreshRate();
-                            bestMode = m;
-                        }
-                    }
-                }
-                WindowManager.LayoutParams lp = getWindow().getAttributes();
-                int targetModeId = (bestMode != null && bestMode.getModeId() != 0)
-                        ? bestMode.getModeId()
-                        : lp.preferredDisplayModeId;
-                if (lp.preferredDisplayModeId != targetModeId ||
-                    Math.abs(lp.preferredRefreshRate - bestHz) > 0.01f) {
-                    lp.preferredDisplayModeId = targetModeId;
-                    lp.preferredRefreshRate = bestHz;
-                    getWindow().setAttributes(lp);
-                }
-            }
-            if (bestHz >= 30.0f) {
-                ZumaNativeBridge.nativeSetDisplayRefreshRate(bestHz);
+            float curHz = d.getRefreshRate();
+            if (curHz >= 30.0f) {
+                ZumaNativeBridge.nativeSetDisplayRefreshRate(curHz);
             }
         } catch (Throwable ignored) {
         }
     }
 
+    private void scheduleRehideSystemBars() {
+        if (uiHandler == null || !checkerCompleted || softKeyboardVisible) return;
+        if (rehideSystemBarsRunnable != null) {
+            uiHandler.removeCallbacks(rehideSystemBarsRunnable);
+        }
+        rehideSystemBarsRunnable = new Runnable() {
+            @Override
+            public void run() {
+                rehideSystemBarsRunnable = null;
+                if (!quitting && checkerCompleted && !softKeyboardVisible) {
+                    applyImmersiveSystemUi();
+                }
+            }
+        };
+        uiHandler.postDelayed(rehideSystemBarsRunnable, 1200L);
+    }
+
+    private void scheduleStubbornBarCheck() {
+        if (uiHandler == null || !checkerCompleted || softKeyboardVisible) return;
+        if (stubbornBarCheckRunnable != null) {
+            uiHandler.removeCallbacks(stubbornBarCheckRunnable);
+        }
+        stubbornBarCheckRunnable = new Runnable() {
+            @Override
+            public void run() {
+                stubbornBarCheckRunnable = null;
+                updateStubbornBarPadding();
+            }
+        };
+        uiHandler.postDelayed(stubbornBarCheckRunnable, 1600L);
+    }
+
+    private void updateStubbornBarPadding() {
+        if (Build.VERSION.SDK_INT < 30 || !checkerCompleted || softKeyboardVisible || rootLayout == null) {
+            return;
+        }
+        try {
+            WindowInsets wi = rootLayout.getRootWindowInsets();
+            if (wi == null) return;
+            boolean stuck = wi.isVisible(WindowInsets.Type.statusBars())
+                    || wi.isVisible(WindowInsets.Type.navigationBars());
+            Insets target = stuck
+                    ? wi.getInsets(WindowInsets.Type.statusBars()
+                            | WindowInsets.Type.navigationBars()
+                            | WindowInsets.Type.captionBar())
+                    : wi.getInsets(WindowInsets.Type.captionBar());
+            if (rootLayout.getPaddingLeft() != target.left
+                    || rootLayout.getPaddingTop() != target.top
+                    || rootLayout.getPaddingRight() != target.right
+                    || rootLayout.getPaddingBottom() != target.bottom) {
+                rootLayout.setPadding(target.left, target.top, target.right, target.bottom);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void installSystemBarInsetProtection() {
+        if (rootLayout == null) return;
+        rootLayout.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                if (!checkerCompleted) {
+                    if (v.getPaddingLeft() != 0 || v.getPaddingTop() != 0
+                            || v.getPaddingRight() != 0 || v.getPaddingBottom() != 0) {
+                        v.setPadding(0, 0, 0, 0);
+                    }
+                    return insets;
+                }
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Insets cap = insets.getInsets(WindowInsets.Type.captionBar());
+                    boolean inMultiWin = isInMultiWindowMode();
+                    boolean barsVisible = insets.isVisible(WindowInsets.Type.statusBars())
+                            || insets.isVisible(WindowInsets.Type.navigationBars());
+                    if (inMultiWin) {
+                        cancelSystemBarRunnables();
+                        Insets sys = insets.getInsets(
+                                WindowInsets.Type.systemBars() | WindowInsets.Type.captionBar());
+                        v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+                    } else if (!barsVisible) {
+                        cancelSystemBarRunnables();
+                        v.setPadding(cap.left, cap.top, cap.right, cap.bottom);
+                    } else if (!softKeyboardVisible) {
+                        scheduleRehideSystemBars();
+                        scheduleStubbornBarCheck();
+                    }
+                }
+                return insets;
+            }
+        });
+        if (Build.VERSION.SDK_INT < 30) {
+            try {
+                View decor = getWindow().getDecorView();
+                if (decor != null) {
+                    decor.setOnSystemUiVisibilityChangeListener(new View.OnSystemUiVisibilityChangeListener() {
+                        @Override
+                        public void onSystemUiVisibilityChange(int visibility) {
+                            if ((visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0
+                                    && checkerCompleted && !softKeyboardVisible) {
+                                scheduleRehideSystemBars();
+                            }
+                        }
+                    });
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void applyImmersiveSystemUi() {
         try {
-            View decor = getWindow().getDecorView();
-            if (decor != null) {
-                decor.setSystemUiVisibility(
-                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            if (Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams wlp = getWindow().getAttributes();
+                if (wlp != null && wlp.layoutInDisplayCutoutMode
+                        != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                    wlp.layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                    getWindow().setAttributes(wlp);
+                }
             }
-        } catch (Exception ignored) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                getWindow().setDecorFitsSystemWindows(false);
+                WindowInsetsController ctrl = getWindow().getInsetsController();
+                if (ctrl != null) {
+                    ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    ctrl.setSystemBarsBehavior(
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            } else {
+                View decor = getWindow().getDecorView();
+                if (decor != null) {
+                    decor.setSystemUiVisibility(
+                            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                }
+            }
+            if (checkerCompleted && !softKeyboardVisible) {
+                scheduleStubbornBarCheck();
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1689,13 +2047,17 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         if ("zumaextraskin.dll".equalsIgnoreCase(filename)) return 141;
         if ("zumacustompath.dll".equalsIgnoreCase(filename)) return 142;
         if ("zumacolorramp.dll".equalsIgnoreCase(filename)) return 143;
+        if ("zumaachievement.dll".equalsIgnoreCase(filename)) return 144;
+        if ("zumaluxorport.dll".equalsIgnoreCase(filename)) return 144;
+        if ("zumaextraadv.dll".equalsIgnoreCase(filename)) return 145;
+        if ("zumapopup.dll".equalsIgnoreCase(filename)) return 146;
         return -1;
     }
 
     private String updateCompMaskValue(String oldMask, ModuleDep[] modules) {
         if (oldMask == null || oldMask.length() < 124) return oldMask;
         StringBuilder sb = new StringBuilder(oldMask.trim());
-        while (sb.length() < 144) sb.append('1');
+        while (sb.length() < 147) sb.append('1');
         for (ModuleDep m : modules) {
             int idx = compMaskIdxForDll(m.filename);
             if (idx >= 0 && idx < sb.length()) {
@@ -2431,7 +2793,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
                 }
             }
         } else {
-            modules = createModuleList();
+            modules = createModuleList(isZuLuxerPatch());
             if (hasStoragePerm) {
                 loadSidecarStates(modules);
                 currentModules = modules;
@@ -2446,7 +2808,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             }
         }
 
-        statusOverlay.setVisibility(View.GONE);
+        hideLoadingStatus();
 
         final boolean dark = isSystemDarkMode();
         final int dlgBgCol    = dark ? 0xFF181A1F : 0xFFF3F3F3;
@@ -2766,7 +3128,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             permNote.setPadding(dp(this, 4), dp(this, 4), dp(this, 4), dp(this, 6));
             modGroup.addView(permNote);
         } else {
-            addModuleTableRows(modGroup, modules, 0, GAMEPLAY_MODULE_COUNT, dark,
+            addModuleTableRows(modGroup, modules, 0, getGameplayModuleCount(isZuLuxerPatch()), dark,
                     cardBgCol, rowAltCol, txtMainCol, txtSubCol, colOk, colMiss, colDim);
         }
         content.addView(modGroup);
@@ -2790,7 +3152,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             resSepLp.bottomMargin = dp(this, 6);
             resGroup.addView(resSep, resSepLp);
 
-            addModuleTableRows(resGroup, modules, GAMEPLAY_MODULE_COUNT, modules.length, dark,
+            addModuleTableRows(resGroup, modules, getGameplayModuleCount(isZuLuxerPatch()), modules.length, dark,
                     cardBgCol, rowAltCol, txtMainCol, txtSubCol, colOk, colMiss, colDim);
         }
         content.addView(resGroup);
@@ -2854,8 +3216,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
                     }
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                     enterGameplayFullscreen();
-                    statusOverlay.setText("Loading " + appLabel + "...");
-                    statusOverlay.setVisibility(View.VISIBLE);
+                    setLoadingStatus("Loading " + appLabel + "...", true);
                     startRunnerIfNeeded();
                 }
             });
@@ -3373,6 +3734,8 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             File chk = (modDir != null) ? resolveChildCaseInsensitive(modDir, "zumadllchecker.dll") : null;
             if (chk == null || !chk.isFile()) {
                 checkerCompleted = true;
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                enterGameplayFullscreen();
                 startRunnerIfNeeded();
                 return;
             }
@@ -3385,7 +3748,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         final File dir = new File(gameDir);
         if (!dir.isDirectory()) {
             String msg = "Zuma folder not found: " + gameDir;
-            statusOverlay.setText(msg);
+            setLoadingStatus(msg, false);
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             return;
         }
@@ -3407,10 +3770,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         final String targetAbi = pickedAbi;
 
         aotPrepareRunning = true;
-        if (statusOverlay != null) {
-            statusOverlay.setText("Optimizing Zuma.exe (AOT)...");
-            statusOverlay.setVisibility(View.VISIBLE);
-        }
+        setLoadingStatus("Optimizing Zuma.exe (AOT)...", true);
 
         final String patchFp = (exeFile != null && exeFile.isFile())
                 ? (exeFile.length() + ":" + exeFile.lastModified() + ":" + getInstalledPatchVersion())
@@ -3432,7 +3792,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
                         File[] stale = aotCacheDir.listFiles();
                         if (stale != null) {
                             for (File sf : stale) {
-                                if (sf.isFile() && sf.getName().endsWith(".so")) {
+                                if (sf.isFile() && (sf.getName().endsWith(".so") || sf.getName().endsWith(".zcaot"))) {
                                     sf.delete();
                                 }
                             }
@@ -3457,7 +3817,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
                         int rc = ZumaNativeBridge.nativeInit(gameDir, nativeLibDir, editionLite, fullGameMode);
                         if (rc != 0) {
                             String msg = "Failed to load Zuma.exe (rc=" + rc + "): " + ZumaNativeBridge.nativeGetStatus();
-                            statusOverlay.setText(msg);
+                            setLoadingStatus(msg, false);
                             Toast.makeText(ZumaRunnerActivity.this, msg, Toast.LENGTH_LONG).show();
                             return;
                         }
@@ -3474,6 +3834,8 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         super.onConfigurationChanged(newConfig);
         if (!checkerCompleted) {
             showOrRefreshModuleChecker();
+        } else {
+            applyImmersiveSystemUi();
         }
     }
 
@@ -3490,14 +3852,27 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (checkerCompleted) {
+            applyImmersiveSystemUi();
+            notifyGameplayFocusGained();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        notifyGameplayFocusLost();
+        super.onStop();
+    }
+
+    @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        notifyGameplayFocusLost();
     }
 
     @Override
     protected void onPause() {
-        notifyGameplayFocusLost();
         super.onPause();
     }
 
@@ -3571,6 +3946,16 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
         }, CLICK_HOLD_MS);
     }
 
+    private void fireEscapeKey() {
+        ZumaNativeBridge.nativeKeyEvent(KeyEvent.KEYCODE_ESCAPE, true);
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                ZumaNativeBridge.nativeKeyEvent(KeyEvent.KEYCODE_ESCAPE, false);
+            }
+        }, 40L);
+    }
+
     private static boolean isForwardedGameKey(int keyCode) {
         return keyCode == KeyEvent.KEYCODE_SPACE
                 || keyCode == KeyEvent.KEYCODE_ESCAPE
@@ -3628,14 +4013,21 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
             }
             if (ZumaNativeBridge.nativeIsInGameplay()) {
                 firePauseToggleKey();
+                backPressCount = 0;
                 lastBackExitPromptMs = 0L;
             } else {
+                fireEscapeKey();
                 long now = SystemClock.uptimeMillis();
                 if (lastBackExitPromptMs != 0L && (now - lastBackExitPromptMs <= BACK_EXIT_WINDOW_MS)) {
-                    quitAppCompletely();
+                    backPressCount++;
                 } else {
-                    lastBackExitPromptMs = now;
+                    backPressCount = 1;
+                }
+                lastBackExitPromptMs = now;
+                if (backPressCount == 2) {
                     Toast.makeText(this, "Press Back again to exit", Toast.LENGTH_SHORT).show();
+                } else if (backPressCount >= 3) {
+                    quitAppCompletely();
                 }
             }
             return true;
@@ -3718,7 +4110,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
     private String getInstalledPatchVersion() {
         String tag = readPatchMetaValue("tag");
         if (!tag.isEmpty()) return tag;
-        return isZuLuxerPatch() ? "v0.1.2" : ZUCOMPLELUXE_VERSION;
+        return isZuLuxerPatch() ? "v0.1.3" : ZUCOMPLELUXE_VERSION;
     }
 
     private static String buildCrashIssueUrl(boolean isGitHub, int editionLite, boolean isZuluxer,
@@ -3726,7 +4118,7 @@ public class ZumaRunnerActivity extends Activity implements SurfaceHolder.Callba
                                              String safeTitle, String safeReport,
                                              boolean[] outTruncated) throws java.io.UnsupportedEncodingException {
         final int maxUrlBytes = 7600;
-        String ver = (patchVer != null && !patchVer.isEmpty()) ? patchVer : (isZuluxer ? "v0.1.2" : ZUCOMPLELUXE_VERSION);
+        String ver = (patchVer != null && !patchVer.isEmpty()) ? patchVer : (isZuluxer ? "v0.1.3" : ZUCOMPLELUXE_VERSION);
         String repo = isZuluxer ? "ZuLuxer" : ((editionLite == 1) ? "ZuCompleluxe-lite" : "ZuCompleluxe");
         String issueTitle = "[Crash][" + (isZuluxer ? "ZuLuxer " : ((editionLite == 1) ? "Lite " : "Full "))
                 + ver + " Android] " + safeTitle;

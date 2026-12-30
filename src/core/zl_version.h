@@ -2,9 +2,9 @@
 #define ZL_VERSION_H
 
 #define ZL_APP_NAME       "ZuLauncher"
-#define ZL_VERSION_STR    "v0.2.2"
-#define ZL_VERSION_NUM    "0.2.2"
-#define ZL_VERSION_CODE   20100
+#define ZL_VERSION_STR    "v0.2.3"
+#define ZL_VERSION_NUM    "0.2.3"
+#define ZL_VERSION_CODE   20300
 
 #define ZL_EXTRAS_DIR       "extras"
 #define ZL_MODS_REL         "extras/mods"

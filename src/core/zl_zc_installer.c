@@ -203,6 +203,7 @@ static const char *rcdata_id_to_relpath(uint16_t id) {
         case 2021: return "modules/zumacolorramp.dll";
         case 2022: return "modules/zumaachievement.dll";
         case 2023: return "modules/zumaextraadv.dll";
+        case 2024: return "modules/zumapopup.dll";
 
         case 2100: return "patch-only/properties/layout.xml";
         case 2101: return "patch-only/properties/overlay.xml";
@@ -1432,7 +1433,7 @@ bool zl_install_zuluxer(
                     "target_w=%d\n"
                     "target_h=%d\n"
                     "provider=%s\n",
-                    installed_tag[0] ? installed_tag : "v0.1.2",
+                    installed_tag[0] ? installed_tag : "v0.1.3",
                     eff.full_game ? 1 : 0, eff.target_w, eff.target_h,
                     eff.from_local_file ? "local" : "github");
             fclose(mfp);

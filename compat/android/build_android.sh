@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPAT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$COMPAT_DIR/.." && pwd)"
-VERSION="v0.2.2"
+VERSION="v0.2.3"
 
 CROSS_ROOT="${ANDROID_CROSS_ROOT:-/run/media/rizkybayuu_/RizkybySSD/.android-cross}"
 NDK_DIR="${ANDROID_NDK_ROOT:-$CROSS_ROOT/ndk/android-ndk-r27c}"
@@ -40,7 +40,7 @@ KEY_PASS="${ANDROID_KEY_PASS:-zucompleluxe_rel_2026}"
 rm -rf "$WORK_ROOT"
 mkdir -p "$TOOLS_DIR" "$DIST_DIR" \
          "$WORK_ROOT/res_out" "$WORK_ROOT/res_src/values" \
-         "$WORK_ROOT/res_src/drawable" "$WORK_ROOT/res_src/mipmap-anydpi-v26" \
+         "$WORK_ROOT/res_src/drawable" "$WORK_ROOT/res_src/xml" "$WORK_ROOT/res_src/mipmap-anydpi-v26" \
          "$WORK_ROOT/res_src/mipmap-xxxhdpi-v4" "$WORK_ROOT/gen" \
          "$WORK_ROOT/classes" "$WORK_ROOT/dex" \
          "$WORK_ROOT/apk_stage/assets/fonts"
@@ -272,6 +272,7 @@ FG_PNG="$WORK_ROOT/res_src/mipmap-xxxhdpi-v4/ic_launcher_foreground.png"
 "$TOOLS_DIR/zc_ico_tool" --pad-adaptive "$ICON_PNG" "$FG_PNG"
 cp "$SCRIPT_DIR/res/drawable/ic_launcher_background.xml" "$WORK_ROOT/res_src/drawable/ic_launcher_background.xml"
 cp "$SCRIPT_DIR/res/mipmap-anydpi-v26/ic_launcher.xml" "$WORK_ROOT/res_src/mipmap-anydpi-v26/ic_launcher.xml"
+cp "$SCRIPT_DIR/res/xml/game_mode_config.xml" "$WORK_ROOT/res_src/xml/game_mode_config.xml"
 
 cat > "$WORK_ROOT/res_src/values/strings.xml" <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>

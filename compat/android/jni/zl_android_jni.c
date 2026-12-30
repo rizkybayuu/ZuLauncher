@@ -756,14 +756,14 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeRenderFrame(JNIEnv *env, jcl
             Clay_SetPointerState((Clay_Vector2){ -1.0f, -1.0f }, false);
             Clay_SetPointerState((Clay_Vector2){ -1.0f, -1.0f }, false);
             Clay_SetPointerState((Clay_Vector2){ s_ptr_x, s_ptr_y }, true);
-            Clay_SetPointerState((Clay_Vector2){ s_ptr_x, s_ptr_y }, s_ptr_down);
+            Clay_SetPointerState((Clay_Vector2){ s_ptr_x, s_ptr_y }, false);
         } else {
-            Clay_SetPointerState((Clay_Vector2){ s_ptr_x, s_ptr_y }, s_ptr_down);
+            Clay_SetPointerState((Clay_Vector2){ s_ptr_x, s_ptr_y }, false);
         }
         Clay_UpdateScrollContainers(false, (Clay_Vector2){ 0.0f, 0.0f }, dt_sec > 0.0f ? dt_sec : 0.016f);
 
         Clay_BeginLayout();
-        zl_ui_build_clay_tree(&s_ui, lw, lh, s_ptr_x, s_ptr_y, clk, wdy);
+        zl_ui_build_clay_tree(&s_ui, lw, lh, s_ptr_x, s_ptr_y, s_ptr_down || clk, wdy);
         Clay_RenderCommandArray cmds = Clay_EndLayout(dt_sec > 0.0f ? dt_sec : 0.016f);
         if (zl_ui_sync_scroll_metrics(&s_ui)) s_dirty = true;
         zc_clay_gles_render_commands(cmds);
@@ -785,13 +785,25 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnTouch(
     pthread_mutex_lock(&s_ui_mtx);
     static float prev_lx = 0.0f;
     static float prev_ly = 0.0f;
-    if (action == 0) {
+    if (action == 4) {
+        s_ptr_x = lx;
+        s_ptr_y = ly;
+        s_ptr_down = false;
+    } else if (action == 5) {
+        s_ptr_x = lx;
+        s_ptr_y = ly;
+        s_ptr_down = false;
+        if (s_ui.scroll_drag_kind == 0) {
+            s_clicked_pending = true;
+        }
+        zl_ui_handle_pointer_up(&s_ui);
+    } else if (action == 0) {
         s_ptr_x = lx;
         s_ptr_y = ly;
         prev_lx = lx;
         prev_ly = ly;
         s_ptr_down = true;
-        s_clicked_pending = !zl_ui_handle_pointer_down(&s_ui, lx, ly);
+        zl_ui_handle_pointer_down(&s_ui, lx, ly);
     } else if (action == 2) {
         float dx = -(lx - prev_lx) * 0.04f;
         float dy = (ly - prev_ly) * 0.05f;
@@ -826,6 +838,7 @@ Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnRightClick(
     s_dirty = true;
     pthread_mutex_unlock(&s_ui_mtx);
 }
+
 
 JNIEXPORT void JNICALL
 Java_com_rizkybayuu_zulauncher_LauncherNative_nativeOnScroll(

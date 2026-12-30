@@ -18,7 +18,7 @@
 #define ZER_LINE_CAP    512
 
 #ifndef ZUCOMPLELUXE_VERSION
-#define ZUCOMPLELUXE_VERSION "v0.9.1"
+#define ZUCOMPLELUXE_VERSION "v0.9.3"
 #endif
 
 static bool zer_is_zuluxer(void) {
@@ -29,7 +29,7 @@ static bool zer_is_zuluxer(void) {
 static const char *zer_patch_version(void) {
     const char *pv = getenv("ZL_PATCH_VER");
     if (pv && pv[0]) return pv;
-    return zer_is_zuluxer() ? "v0.1.2" : ZUCOMPLELUXE_VERSION;
+    return zer_is_zuluxer() ? "v0.1.3" : ZUCOMPLELUXE_VERSION;
 }
 
 typedef struct {

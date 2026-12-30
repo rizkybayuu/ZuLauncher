@@ -660,7 +660,7 @@ static void sync_local_pkg_autodetect(ZlUiState *st) {
             }
         }
     } else {
-        static const char *const full_cands[] = { "ZuCompleluxe.exe", "ZuCompleluxe-v0.9.2-windows-x86-32bit.zip", "ZuCompleluxe.apk" };
+        static const char *const full_cands[] = { "ZuCompleluxe.exe", "ZuCompleluxe-v0.9.3-windows-x86-32bit.zip", "ZuCompleluxe.apk" };
         for (size_t i = 0; i < 3; ++i) {
             zl_path_join(cand, sizeof(cand), dir, full_cands[i]);
             if (zl_file_exists(cand)) { snprintf(st->zc_opts.local_pkg_path, sizeof(st->zc_opts.local_pkg_path), "%s", cand); return; }

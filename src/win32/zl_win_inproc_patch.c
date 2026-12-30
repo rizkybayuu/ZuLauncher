@@ -270,6 +270,7 @@ bool zl_win_inproc_patch_stage(
             { "zumacolorramp.dll",   false },
             { "zumaachievement.dll", false },
             { "zumaextraadv.dll",    false },
+            { "zumapopup.dll",       false },
             { "zumawebploader.dll",  true  },
             { "zumawebpplayer.dll",  true  },
             { "zumaoverlay.dll",     true  },

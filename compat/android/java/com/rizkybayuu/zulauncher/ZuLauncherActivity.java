@@ -82,16 +82,37 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
     private Handler uiHandler;
     private boolean lastTextInputActive = false;
     private boolean softKeyboardVisible = false;
+    private static final long LONG_PRESS_MS    = 420L;
+    private static final long MULTI_TAP_MAX_MS = 450L;
+
+    private boolean gestureActive = false;
     private int touchMaxPtrs = 0;
-    private long touchDownMs = 0L;
+    private boolean singleMoved = false;
     private boolean twoFingerMoved = false;
+    private boolean longPressFired = false;
+    private long touchDownMs = 0L;
+    private float lastTouchX = 0.0f;
+    private float lastTouchY = 0.0f;
     private float twoMidX = 0.0f;
     private float twoMidY = 0.0f;
+    private float twoLastX = 0.0f;
     private float twoLastY = 0.0f;
     private final float[] touchAnchorX = new float[2];
     private final float[] touchAnchorY = new float[2];
     private final boolean[] touchAnchorValid = new boolean[2];
+    private Runnable longPressRunnable = null;
+    private boolean mouseLeftDown = false;
+    private boolean mouseLeftMoved = false;
+    private float mouseDownX = 0.0f;
+    private float mouseDownY = 0.0f;
     private boolean mouseRightDown = false;
+
+    private void cancelLongPressTimers() {
+        if (uiHandler != null && longPressRunnable != null) {
+            uiHandler.removeCallbacks(longPressRunnable);
+            longPressRunnable = null;
+        }
+    }
 
     private final class LauncherSurfaceView extends SurfaceView {
         LauncherSurfaceView(Context ctx) {
@@ -300,7 +321,8 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         root.setBackgroundColor(0xFF16181C);
         surfaceView = new LauncherSurfaceView(this);
         surfaceView.getHolder().addCallback(this);
-        final float multiSlop = Math.max(20.0f, 24.0f * screenDensity);
+        final float singleSlop = Math.max(12.0f, 14.0f * screenDensity);
+        final float multiSlop  = Math.max(20.0f, 24.0f * screenDensity);
         surfaceView.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
@@ -309,10 +331,18 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                 boolean isMouse = event.isFromSource(InputDevice.SOURCE_MOUSE)
                         || event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
                 if (isMouse) {
-                    if (act == MotionEvent.ACTION_DOWN
-                            && (event.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) {
-                        mouseRightDown = true;
-                        LauncherNative.nativeOnRightClick(event.getX(), event.getY());
+                    int bs = event.getButtonState();
+                    if (act == MotionEvent.ACTION_DOWN) {
+                        if ((bs & MotionEvent.BUTTON_SECONDARY) != 0) {
+                            mouseRightDown = true;
+                            LauncherNative.nativeOnRightClick(event.getX(), event.getY());
+                            return true;
+                        }
+                        mouseLeftDown = true;
+                        mouseLeftMoved = false;
+                        mouseDownX = event.getX();
+                        mouseDownY = event.getY();
+                        LauncherNative.nativeOnTouch(0, mouseDownX, mouseDownY);
                         return true;
                     }
                     if (mouseRightDown) {
@@ -321,36 +351,80 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                         }
                         return true;
                     }
+                    if (mouseLeftDown) {
+                        float mx = event.getX();
+                        float my = event.getY();
+                        if (act == MotionEvent.ACTION_MOVE) {
+                            float dx = mx - mouseDownX;
+                            float dy = my - mouseDownY;
+                            if (dx * dx + dy * dy > 36.0f) mouseLeftMoved = true;
+                            LauncherNative.nativeOnTouch(2, mx, my);
+                            return true;
+                        }
+                        if (act == MotionEvent.ACTION_UP) {
+                            if (!mouseLeftMoved) {
+                                LauncherNative.nativeOnTouch(5, mx, my);
+                            } else {
+                                LauncherNative.nativeOnTouch(1, mx, my);
+                            }
+                            mouseLeftDown = false;
+                            mouseLeftMoved = false;
+                            return true;
+                        }
+                        if (act == MotionEvent.ACTION_CANCEL) {
+                            LauncherNative.nativeOnTouch(3, mx, my);
+                            mouseLeftDown = false;
+                            mouseLeftMoved = false;
+                            return true;
+                        }
+                    }
+                    return true;
                 }
                 long now = SystemClock.uptimeMillis();
                 switch (act) {
                     case MotionEvent.ACTION_DOWN: {
+                        cancelLongPressTimers();
+                        final float rx = event.getX(0);
+                        final float ry = event.getY(0);
+                        lastTouchX = rx;
+                        lastTouchY = ry;
+                        gestureActive = true;
                         touchMaxPtrs = 1;
-                        touchDownMs = now;
+                        singleMoved = false;
                         twoFingerMoved = false;
-                        touchAnchorValid[0] = false;
+                        longPressFired = false;
+                        touchDownMs = now;
+                        touchAnchorX[0] = rx;
+                        touchAnchorY[0] = ry;
+                        touchAnchorValid[0] = true;
                         touchAnchorValid[1] = false;
-                        int pid = event.getPointerId(0);
-                        if (pid >= 0 && pid < 2) {
-                            touchAnchorX[pid] = event.getX(0);
-                            touchAnchorY[pid] = event.getY(0);
-                            touchAnchorValid[pid] = true;
+                        LauncherNative.nativeOnTouch(0, rx, ry);
+                        if (lastTextInputActive) showSoftKeyboard();
+                        if (uiHandler != null) {
+                            longPressRunnable = new Runnable() {
+                                @Override
+                                public void run() {
+                                    longPressRunnable = null;
+                                    if (gestureActive && touchMaxPtrs == 1 && !singleMoved && !longPressFired) {
+                                        longPressFired = true;
+                                        LauncherNative.nativeOnTouch(3, lastTouchX, lastTouchY);
+                                        surfaceView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                                        LauncherNative.nativeOnRightClick(lastTouchX, lastTouchY);
+                                    }
+                                }
+                            };
+                            uiHandler.postDelayed(longPressRunnable, LONG_PRESS_MS);
                         }
-                        if (lastTextInputActive) {
-                            showSoftKeyboard();
-                        }
-                        LauncherNative.nativeOnTouch(0, event.getX(0), event.getY(0));
                         return true;
                     }
                     case MotionEvent.ACTION_POINTER_DOWN: {
+                        cancelLongPressTimers();
                         int pcount = event.getPointerCount();
-                        if (touchMaxPtrs == 1) {
-                            LauncherNative.nativeOnTouch(3, event.getX(0), event.getY(0));
+                        if (touchMaxPtrs == 1 && pcount >= 2 && !longPressFired) {
+                            LauncherNative.nativeOnTouch(3, lastTouchX, lastTouchY);
                         }
                         if (pcount > touchMaxPtrs) touchMaxPtrs = pcount;
                         if (pcount >= 2) {
-                            touchAnchorValid[0] = false;
-                            touchAnchorValid[1] = false;
                             for (int i = 0; i < 2; i++) {
                                 int pid = event.getPointerId(i);
                                 if (pid >= 0 && pid < 2) {
@@ -361,11 +435,13 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                             }
                             twoMidX = (event.getX(0) + event.getX(1)) * 0.5f;
                             twoMidY = (event.getY(0) + event.getY(1)) * 0.5f;
+                            twoLastX = twoMidX;
                             twoLastY = twoMidY;
                         }
                         return true;
                     }
                     case MotionEvent.ACTION_MOVE: {
+                        if (!gestureActive) return true;
                         int pcount = event.getPointerCount();
                         if (pcount > touchMaxPtrs) touchMaxPtrs = pcount;
                         if (touchMaxPtrs >= 2) {
@@ -382,38 +458,72 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                                         }
                                     }
                                 }
+                                float dxScroll = -(mx - twoLastX) * 0.04f;
                                 float dyScroll = (my - twoLastY) * 0.05f;
+                                twoLastX = mx;
                                 twoLastY = my;
-                                if (twoFingerMoved && dyScroll != 0.0f) {
-                                    LauncherNative.nativeOnScroll(mx, my, 0.0f, dyScroll);
+                                if (twoFingerMoved && (dxScroll != 0.0f || dyScroll != 0.0f)) {
+                                    LauncherNative.nativeOnScroll(mx, my, dxScroll, dyScroll);
                                 }
                             }
                             return true;
                         }
-                        LauncherNative.nativeOnTouch(2, event.getX(0), event.getY(0));
+                        float rx = event.getX(0);
+                        float ry = event.getY(0);
+                        lastTouchX = rx;
+                        lastTouchY = ry;
+                        if (touchAnchorValid[0]) {
+                            float dx = rx - touchAnchorX[0];
+                            float dy = ry - touchAnchorY[0];
+                            if (dx * dx + dy * dy > singleSlop * singleSlop) {
+                                singleMoved = true;
+                                cancelLongPressTimers();
+                            }
+                        }
+                        if (!longPressFired) {
+                            LauncherNative.nativeOnTouch(2, rx, ry);
+                        }
                         return true;
                     }
                     case MotionEvent.ACTION_POINTER_UP:
+                        cancelLongPressTimers();
                         return true;
                     case MotionEvent.ACTION_UP: {
-                        if (touchMaxPtrs == 2 && !twoFingerMoved && (now - touchDownMs <= 450L)) {
-                            surfaceView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                            LauncherNative.nativeOnRightClick(twoMidX, twoMidY);
-                        } else if (touchMaxPtrs == 1) {
-                            LauncherNative.nativeOnTouch(1, event.getX(0), event.getY(0));
+                        cancelLongPressTimers();
+                        if (!gestureActive) return true;
+                        if (!longPressFired) {
+                            if (touchMaxPtrs == 2 && !twoFingerMoved && (now - touchDownMs <= MULTI_TAP_MAX_MS)) {
+                                surfaceView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                                LauncherNative.nativeOnRightClick(twoMidX, twoMidY);
+                            } else if (touchMaxPtrs == 1) {
+                                float ux = event.getX(0);
+                                float uy = event.getY(0);
+                                if (!singleMoved) {
+                                    LauncherNative.nativeOnTouch(5, ux, uy);
+                                } else {
+                                    LauncherNative.nativeOnTouch(1, ux, uy);
+                                }
+                            }
                         }
+                        gestureActive = false;
                         touchMaxPtrs = 0;
+                        singleMoved = false;
                         twoFingerMoved = false;
+                        longPressFired = false;
                         touchAnchorValid[0] = false;
                         touchAnchorValid[1] = false;
                         return true;
                     }
                     case MotionEvent.ACTION_CANCEL: {
-                        if (touchMaxPtrs == 1) {
-                            LauncherNative.nativeOnTouch(3, event.getX(0), event.getY(0));
+                        cancelLongPressTimers();
+                        if (gestureActive && touchMaxPtrs == 1 && !longPressFired) {
+                            LauncherNative.nativeOnTouch(3, lastTouchX, lastTouchY);
                         }
+                        gestureActive = false;
                         touchMaxPtrs = 0;
+                        singleMoved = false;
                         twoFingerMoved = false;
+                        longPressFired = false;
                         touchAnchorValid[0] = false;
                         touchAnchorValid[1] = false;
                         return true;
@@ -426,12 +536,18 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
         surfaceView.setOnGenericMotionListener(new View.OnGenericMotionListener() {
             @Override
             public boolean onGenericMotion(View v, MotionEvent event) {
-                if (event.getAction() == MotionEvent.ACTION_SCROLL) {
+                int act = event.getActionMasked();
+                if (act == MotionEvent.ACTION_SCROLL) {
                     activeRenderUntilMs = System.currentTimeMillis() + 600L;
                     LauncherNative.nativeOnScroll(
                             event.getX(), event.getY(),
                             event.getAxisValue(MotionEvent.AXIS_HSCROLL),
                             event.getAxisValue(MotionEvent.AXIS_VSCROLL));
+                    return true;
+                }
+                if (act == MotionEvent.ACTION_HOVER_MOVE) {
+                    activeRenderUntilMs = System.currentTimeMillis() + 600L;
+                    LauncherNative.nativeOnTouch(4, event.getX(), event.getY());
                     return true;
                 }
                 return false;
@@ -463,6 +579,12 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override
+    protected void onPause() {
+        cancelLongPressTimers();
+        super.onPause();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         LauncherNative.nativeSetStoragePerm(hasStoragePerm());
@@ -471,6 +593,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
 
     @Override
     protected void onDestroy() {
+        cancelLongPressTimers();
         if (uiHandler != null) {
             uiHandler.removeCallbacks(actionPoller);
         }
@@ -992,7 +1115,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(30000);
-                conn.setRequestProperty("User-Agent", "ZuLauncher/0.2.2");
+                conn.setRequestProperty("User-Agent", "ZuLauncher/0.2.3");
                 if (acceptHdr != null && !acceptHdr.isEmpty()) {
                     applyHeaderLine(conn, acceptHdr, "Accept");
                 } else {
@@ -1255,7 +1378,7 @@ public class ZuLauncherActivity extends Activity implements SurfaceHolder.Callba
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(120000);
-                conn.setRequestProperty("User-Agent", "ZuLauncher/0.2.2");
+                conn.setRequestProperty("User-Agent", "ZuLauncher/0.2.3");
                 if (acceptHdr != null && !acceptHdr.isEmpty()) {
                     applyHeaderLine(conn, acceptHdr, "Accept");
                 }

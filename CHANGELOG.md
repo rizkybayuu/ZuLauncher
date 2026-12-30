@@ -1,5 +1,30 @@
 # Changelog
 
+## [v0.2.3] - 2026-12-30
+
+### Added
+- **Android & iOS Synchronous Native Crash Catcher & Error Report UI (`zuma_runner_jni.c`, `zc_win32_native.{h,c}`, `zl_ios_glview.m`)**:
+  - Installed ART `libsigchain`-safe `SIGSEGV`/`SIGBUS`/`SIGFPE`/`SIGILL` handlers (`sigaction` + `sigaltstack` + `sigsetjmp`) on both the Android embedded runner emulator thread and worker pthreads, capturing live ARM64 AOT guest registers (`EAX..EDI`, `EIP`, faulting module + RVA), writing `crash.txt`, and displaying the native `showErrorReportDialog` UI across Vanilla, `ZuCompleluxe`, and `ZuLuxer` sessions.
+  - Added pure-POSIX synchronous fault capture (`SIGSEGV`/`SIGBUS`/`SIGFPE`/`SIGILL` + `sigaltstack` + `sigsetjmp`) and native `UIAlertController` crash dialog (with Copy Crash Log) on iOS (`zl_ios_glview.m`).
+- **Android ADPF Performance Hinting (`zuma_runner_jni.c`)**:
+  - Dynamically attaches `APerformanceHintManager` (`libandroid.so`, API 33+, `16.67 ms` target) to the embedded runner emulator thread for big-core scheduling on Android 13-15 devices.
+- **Sidecar #24 (`zumapopup.dll`) & `zumaextraadv.dll` Ecosystem Support**:
+  - Updated embedded Module & Dependency Checker tables across Android, iOS, Linux, and Windows to exact parity with PC (`24` ZuCompleluxe Full / `20` ZuCompleluxe Lite / `18` ZuLuxer), adding `zumapopup.dll` and `zumaextraadv.dll` and fixing false missing-DLL reports on `ZuLuxer` Android.
+
+### Changed
+- **Embedded Native Runtime & AOT Engine (`ZC_AOT_BUNDLE_VERSION = 7`)**:
+  - Synchronized full `compat/native_runtime/` ARM64 & x86_64 performance overhaul: PE `.reloc` AOT auto-seeding, `0x53`/`0x52` & `8B 41` prologues, ARM64 `0xF7 /4,/5,/6,/7` (`MUL`/`IMUL`/`DIV`/`IDIV`) and x86_64 `0xF7 /4,/5` emitters, native ARM64 `hook_BgStars_UpdateLoop` (`0x00412201`), `DDImage` acceleration in `MemoryImage::Blt`/`FillRect`/`StretchBlt`/`BltRotated`, ARM64 NEON `pal8` `NormalBlt`/`StretchBlt`/`axis0` `BltRotated` + shadow darkening, native ARM64 NEON `ZWP_CopyOrFlattenToDst` hook, OpenGL ES `.bgr` fragment-shader swizzle with double-buffered framebuffer swap, and `MSVCRT.DLL!strncat`.
+
+### Fixed
+- **In-Process `ZuLuxer` Font Synthesis (`src/vendored/zl_luxor_synth.c`)**:
+  - Synced `zl_load_deployed_font_src()` so Android/iOS in-process `ZuLuxer` installation synthesizes clean dialog-box header gradient fonts without glyph corruption.
+- **Android & iOS Screen Recording, Discord Streaming & Game Mode**:
+  - Removed separate `taskAffinity`/`singleTask` on `ZumaRunnerActivity` (preserving `android:process=":runner"` + `singleTop`), moved emulator sleep to `onStop()`/`onStart()`, removed forced refresh-rate mode switching, added `FLAG_KEEP_SCREEN_ON`, EGL swap recovery, 15 Hz idle keep-alive re-present (keeping Vanilla Zuma Deluxe dirty-rect updates visible during streaming/recording), AAudio `AAUDIO_ALLOW_CAPTURE_BY_ALL` + async reopen, Android `appCategory="game"` / `isGame="true"` / `@xml/game_mode_config`, and iOS `AVAudioSession` (`MixWithOthers`) + `GCSupportsGameMode`/`LSSupportsGameMode`.
+- **Vanilla Fullscreen Entry, Unblocked Top-Edge Buttons & Back Key**:
+  - Entered sensor-landscape fullscreen cleanly when skipping Module Checker for Vanilla `Zuma.exe`; upgraded Android insets (`WindowInsetsController` + `SHORT_EDGES` + fallback padding) and iOS edge deferral; mapped non-gameplay `KEYCODE_BACK` to `VK_ESCAPE`.
+- **Touch Controls Parity**:
+  - Refined in-game touch input (hover on press, left-click on short release, 420 ms long-press / 2-finger tap right-click without post-long-press double-click spam, full 6-gesture parity on Android & iOS) while keeping ZuLauncher & Checker UIs cleanly on tap + 420 ms long-press right-click.
+
 ## [v0.2.2] - 2026-12-29
 
 ### Fixed
